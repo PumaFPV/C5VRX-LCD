@@ -78,6 +78,9 @@ typedef struct {
     uint64_t reads;          /* samples actually read */
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
     uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */
+    uint32_t relock_miss;    /* relocks: 60 lines in a row without a sync edge */
+    uint32_t relock_lap;     /* relocks: the producer lapped the decoder by > 4 fields */
+    uint32_t locking_fail;   /* LOCKING -> back to searching without reaching LOCKED */
     uint64_t lock_at;        /* absolute sample index of the first LOCKED line (0: never) */
 } cvbs_stats_t;
 

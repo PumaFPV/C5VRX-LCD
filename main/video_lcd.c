@@ -70,6 +70,9 @@ static volatile uint32_t s_reinit_hz;
  * device must only ever be used from one task (a console-task MADCTL write
  * while rows were in flight hit an SPI bus-lock assert and rebooted). */
 static volatile bool s_apply_req, s_test_req, s_cpu_req;
+/* The console task (priority 2) is printing a grab band or a raw capture:
+ * the video task pauses decoding, or the dump gets ~1% of the CPU. */
+static volatile bool s_dumping;
 static lcd_settings_t s_apply_set;
 static uint8_t s_row_copy[W];
 
@@ -346,7 +349,8 @@ static void stats_service(void)
     const cvbs_lock_t lk = cvbs_lock_state(s_dec);
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
-               "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu\n",
+               "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu "
+               "relock_miss=%lu relock_lap=%lu locking_fail=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
@@ -355,7 +359,8 @@ static void stats_service(void)
                (unsigned long)s_st.max_us, (unsigned long)s_st.drops, s_st.last.tip, s_st.last.blank,
                s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
-               (unsigned long)s_synth_stalls);
+               (unsigned long)s_synth_stalls, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
+               (unsigned long)t->locking_fail);
     /* OSD: channel, lock, sync %, fps */
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
     snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luF %luM", ch ? ch->name : "SYN",
@@ -456,6 +461,7 @@ static void video_task(void *arg)
              * (seen: bottom bar left with stale picture lines). */
             s_next_row = NO_ROW;
         }
+        if (s_dumping) { vTaskDelay(1); run_since = esp_timer_get_time(); continue; }
         ui_service();
         no_signal_service();
         const video_feed_t *f = feed();
@@ -620,15 +626,18 @@ void video_lcd_console_poll(void)
     if (s_cpu_req) { s_cpu_req = false; task_cpu_report(); }
     if (s_grab_band >= 0 && s_grab_ready) {
         const unsigned band = (unsigned)s_grab_band, b0 = band * s_grab_band_rows;
+        s_dumping = true;
         if (band == 0) printf("GRAB_BEGIN w=%u h=%u y0=%u letterbox=%u\n", W, s_h, s_y0, s_letterbox);
         for (unsigned r = 0; r < s_grab_band_rows && b0 + r < s_h; ++r) {
             hex_line("GRAB_ROW", b0 + r, W, s_grab + r * W, W);
             if (!(r & 7u)) vTaskDelay(1);
         }
+        s_dumping = false;
         if (b0 + s_grab_band_rows >= s_h) { printf("GRAB_END\n"); s_grab_band = -1; }
         else { s_grab_rows_seen = 0; s_grab_ready = false; s_grab_band = (int)band + 1; }
     }
     if (s_cap.ready) {
+        s_dumping = true;
         printf("RAW_BEGIN n=%lu gaps=%lu rate=20000000 src=%s\n", (unsigned long)s_cap.have, (unsigned long)s_cap.gaps,
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD");
         for (unsigned g = 0; g < s_cap.gaps && g < 16u; ++g) printf("RAW_GAP at=%lu\n", (unsigned long)s_cap.gap_at[g]);
@@ -638,6 +647,7 @@ void video_lcd_console_poll(void)
             if (!((o >> 9) & 7u)) vTaskDelay(1);
         }
         printf("RAW_END\n");
+        s_dumping = false;
         s_cap.ready = false;
         free(s_cap.buf);
         s_cap.buf = NULL;

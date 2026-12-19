@@ -536,6 +536,8 @@ static unsigned process_line(cvbs_decoder_t *d)
         if (d->consec_miss >= 60u) {
             /* Sync lost for ~4 ms: back to acquisition. */
             ++d->st.relocks;
+            ++d->st.relock_miss;
+            if (d->lock == CVBS_LOCKING) ++d->st.locking_fail;
             const uint64_t at = d->p_q8 >> 8;
             cvbs_reset_lock(d);
             d->scan = at;
@@ -661,6 +663,7 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             const uint64_t n = deficit / period + 1u;
             if (n > 4u * 313u) {
                 ++d->st.relocks;
+                ++d->st.relock_lap;
                 cvbs_reset_lock(d);
                 d->scan = oldest;
                 continue;
