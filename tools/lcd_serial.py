@@ -50,6 +50,9 @@ def command(ser, line, until, timeout=30.0, start=None):
     ser.flush()
     end = time.time() + timeout
     buf = b""
+    tag = until.split("_")[0] + "_"          # RAW_ / GRAB_
+    data_lines = 0
+    last = []
     while time.time() < end:
         chunk = ser.read(4096)
         if not chunk:
@@ -58,7 +61,18 @@ def command(ser, line, until, timeout=30.0, start=None):
         while b"\n" in buf:
             raw, buf = buf.split(b"\n", 1)
             text = raw.decode(errors="replace").strip()
+            if text.startswith(tag + "DATA") or text.startswith(tag + "ROW"):
+                data_lines += 1
+                if data_lines % 64 == 0:
+                    print(f"  {data_lines} data lines", file=sys.stderr)
+            else:
+                last = (last + [text[:160]])[-8:]
+                if text.startswith(tag):
+                    print("  " + text[:160], file=sys.stderr)
             yield text
             if text.startswith(until):
                 return
-    raise TimeoutError(f"no {until} within {timeout} s")
+    print(f"timeout: {data_lines} data lines; last other lines:", file=sys.stderr)
+    for t in last:
+        print("  | " + t, file=sys.stderr)
+    raise SystemExit(f"no {until} within {timeout} s")

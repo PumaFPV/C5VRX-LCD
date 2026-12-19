@@ -228,9 +228,22 @@ static bool measure_levels(cvbs_decoder_t *d, uint64_t from)
     }
     if (p50 < p2 + 4u) return false;
     d->tip_q8 = (int32_t)(p2 << 8);
-    /* Blanking is unknown here; the median sits above it on most pictures,
-     * so start between tip and median and let the porch probes correct it. */
-    d->blank_q8 = (int32_t)(((p2 + p50) / 2u + (p50 - p2) / 4u) << 8);
+    /* Blanking: the porches (~15% of every line) make the first strong peak
+     * above the tip (on a dark picture black sits there too): the lowest
+     * local maximum from tip + 3 holding >= 1/16 of the samples, 3-bin
+     * smoothed; else the strongest level up to the median. (Was: between tip and
+     * median, which on a bright picture put the slicer above blanking and
+     * kept the porches in the "sync" runs: no lock until the vertical
+     * interval, never on the board's camera.) */
+    unsigned best_v = 0, best_n = 0;
+    for (unsigned v = p2 + 3u; v <= p50 && v < 254u; ++v) {
+        const unsigned n3 = hist[v - 1u] + hist[v] + hist[v + 1u];
+        const unsigned up = hist[v] + hist[v + 1u] + hist[v + 2u];
+        if (n3 * 16u >= n && n3 >= up) { best_v = v; break; }
+        if (n3 > best_n) { best_n = n3; best_v = v; }
+    }
+    if (!best_v) return false;
+    d->blank_q8 = (int32_t)(best_v << 8);
     return true;
 }
 

@@ -624,6 +624,11 @@ static void hex_line(const char *tag, unsigned a, unsigned b, const uint8_t *p, 
 void video_lcd_console_poll(void)
 {
     if (s_cpu_req) { s_cpu_req = false; task_cpu_report(); }
+    /* A grab needs drawn fields: without a picture it would wait forever. */
+    if (s_grab_band >= 0 && !s_grab_ready && esp_timer_get_time() - s_last_drawn_us > 1000000) {
+        printf("GRAB_REFUSED no_picture (no field drawn for 1 s)\n");
+        s_grab_band = -1;
+    }
     if (s_grab_band >= 0 && s_grab_ready) {
         const unsigned band = (unsigned)s_grab_band, b0 = band * s_grab_band_rows;
         s_dumping = true;

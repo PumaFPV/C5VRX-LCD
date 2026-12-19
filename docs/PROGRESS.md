@@ -132,3 +132,17 @@ pads, heap at boot without PSRAM.
   in receiver.c); decoder coasts through the undrawn field (`field_mask`, LOCKED only; host tests
   pass, single-field reads 0.24 -> 0.20 per sample); "no picture" screen (dark, status line) after
   0.5 s without a drawn field.
+
+## 2026-12-19: live runs 5-7, decoder levels
+
+- With the 3 ms yield guard the board survives retunes (60 s, 6 channel changes, no hang).
+- On R7 the upstream FIELD_TRACE reports sync_valid 100%, but the LCD decoder relocks ~90/s: every
+  relock is LOCKING -> 60 lines without an edge (`relock_miss = locking_fail`).
+- Cause found on the host: `measure_levels` guessed blanking between tip and median. On a bright
+  picture that puts the slicer above blanking, so the porches join the sync runs and the tracker's
+  edge test (pre > threshold) fails; lock only happened when acquisition hit the vertical interval
+  (synthetic "bright" content: 20-40 ms; the board's camera: never). Now blanking is the first
+  strong histogram peak above the tip: bright, card and moving pictures all lock at 1.2 ms from any
+  start line; host tests pass.
+- Grab/capture: dumps pause decoding (console is priority 2); a grab without drawn fields now
+  answers GRAB_REFUSED no_picture; the tools print progress and the last lines on a timeout.

@@ -109,6 +109,10 @@ def content(name, x, y, t):
         return np.take(BAR_LEVELS, idx)
     if name == "flat":
         return np.full_like(x, 0.5)
+    if name == "bright":
+        # a sky-like picture: mostly near white, darker ground at the bottom
+        # (the median of a line sits far above blanking)
+        return np.full_like(x, 0.9 if y < 0.8 else 0.55)
     v = np.full_like(x, 0.45)
     # grid: 12 columns, 9 rows of white lines
     gx = np.abs(((x * 12) + 0.5) % 1.0 - 0.5) < 0.06
@@ -256,7 +260,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("--std", default="pal", choices=sorted(STD))
-    ap.add_argument("--content", default="card", choices=["bars", "card", "moving", "flat"])
+    ap.add_argument("--content", default="card", choices=["bars", "card", "moving", "flat", "bright"])
     ap.add_argument("--seconds", type=float, default=1.0)
     ap.add_argument("--tip", type=float, default=14.0)
     ap.add_argument("--blank", type=float, default=25.0)
