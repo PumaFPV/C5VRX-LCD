@@ -997,6 +997,20 @@ void receiver_dc_reset_all(void)
 
 static uint32_t s_sat_one_sided, s_sat_two_sided, s_sat_score;
 
+/* Sentinel/observer wake-up period. C5VRX-LCD port: 500 us instead of 200 us.
+ * The LCD build decodes the video on the CPU, and at 200 us the two gain tasks
+ * used ~60% of it (board run 3, Pc). Trade: overload attacks start up to
+ * 0.3 ms later and gain settling (counted in fresh windows) takes ~2.5x
+ * longer in time; the 1 ms saturation rule (DG7_SAT_US) still sees >= 2
+ * observations. */
+#ifndef RECEIVER_TICK_US
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+#define RECEIVER_TICK_US 500
+#else
+#define RECEIVER_TICK_US 200
+#endif
+#endif
+
 static void tick_cb(void *arg)
 {
     (void)arg;
@@ -1204,7 +1218,7 @@ bool receiver_start(void)
     s_sentinel = xTaskCreateStatic(sentinel_task, "gain_fast", SENTINEL_STACK_BYTES, NULL, 4,
                                   s_receiver_memory->sentinel_stack, &s_receiver_memory->sentinel);
     /* Notifications request a fresh snapshot, not replay of missed samples. */
-    if (s_sentinel && esp_timer_start_periodic(s_gain_timer, 200) == ESP_OK) return true;
+    if (s_sentinel && esp_timer_start_periodic(s_gain_timer, RECEIVER_TICK_US) == ESP_OK) return true;
     if (s_sentinel) vTaskDelete(s_sentinel);
     vTaskDelete(s_observer);
     s_observer = s_sentinel = NULL;

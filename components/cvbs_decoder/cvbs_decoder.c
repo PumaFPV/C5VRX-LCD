@@ -477,6 +477,21 @@ static void field_start(cvbs_decoder_t *d, uint8_t parity, int32_t k_now, bool d
 
 static unsigned process_line(cvbs_decoder_t *d)
 {
+    /* A field that is not drawn (field_mask) is coasted on the line flywheel:
+     * no edge search, no probes, from its 6th line until 12 lines before its
+     * end, where the vertical sync search resumes. Halves the sync cost when
+     * one parity is drawn; the PI loop re-acquires the phase within a few
+     * lines (outliers > 8 samples drop it to LOCKING, W = 48). */
+    if (d->cfg.field_mask && d->vlocked && d->lock == CVBS_LOCKED && !((d->cfg.field_mask >> d->parity) & 1u) &&
+        d->k >= 6 && d->k + 12 < (int32_t)d->t->lines_f[d->parity]) {
+        ++d->k;
+        ++d->fi.lines;
+        d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
+        d->p_q8 += (uint64_t)d->period_q8;
+        ++d->st.lines;
+        ++d->st.coasted;
+        return 0;
+    }
     const uint64_t c = (d->p_q8 + 128u) >> 8;
     const int32_t e = find_edge(d, c, d->w);
     const int64_t err_q8 = e == INT32_MIN ? 0 : (int64_t)((c << 8) + (uint64_t)(int64_t)e) - (int64_t)d->p_q8;

@@ -253,6 +253,8 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
     if (s_rows_in_block == BLOCK_ROWS || row + 1u == s_h) flush_block();
 }
 
+static int64_t s_last_drawn_us;
+
 static void on_field(void *ctx, const cvbs_field_info_t *f)
 {
     (void)ctx;
@@ -264,6 +266,7 @@ static void on_field(void *ctx, const cvbs_field_info_t *f)
     if (f->rows_out) {
         flush_block();
         ++s_st.drawn;
+        s_last_drawn_us = esp_timer_get_time();
         if (s_grab_band >= 0) {
             if (s_grab_rows_seen >= s_grab_band_rows) s_grab_ready = true;
             s_grab_rows_seen = 0;
@@ -362,6 +365,34 @@ static void stats_service(void)
     memset(&s_st, 0, sizeof(s_st));
 }
 
+/* No picture for 0.5 s: a dark screen with the status line, redrawn every
+ * 0.5 s, so a lost signal never looks like a frozen picture. */
+static void no_signal_service(void)
+{
+    static int64_t last;
+    const int64_t now = esp_timer_get_time();
+    if (now - s_last_drawn_us < 500000 || now - last < 500000 || s_ui_active || now < s_pause_until ||
+        !lcd_ready() || !queue_idle())
+        return;
+    last = now;
+    flush_block();
+    if (lcd_window(0, (uint16_t)s_y0, W, (uint16_t)s_h) != ESP_OK) return;
+    uint8_t g[W];
+    for (unsigned r = 0; r < s_h; r += BLOCK_ROWS) {
+        while ((int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) vTaskDelay(1);
+        uint16_t *dst = s_block[s_cur];
+        const unsigned n = s_h - r < BLOCK_ROWS ? s_h - r : BLOCK_ROWS;
+        for (unsigned k = 0; k < n; ++k) {
+            memset(g, 24, W);
+            if (s_osd) osd_row(g, r + k);
+            for (unsigned i = 0; i < W; ++i) dst[k * W + i] = s_lut[g[i]];
+        }
+        s_rows_in_block = n;
+        flush_block();
+    }
+    s_next_row = NO_ROW;
+}
+
 static void tick(void *arg)
 {
     (void)arg;
@@ -425,6 +456,7 @@ static void video_task(void *arg)
             s_next_row = NO_ROW;
         }
         ui_service();
+        no_signal_service();
         const video_feed_t *f = feed();
         if (!f || !f->ring) { stats_service(); continue; }
         if (f->ring != s_attached) {
@@ -467,7 +499,13 @@ esp_err_t video_lcd_start(video_source_t src)
     /* Priority 2: below the receiver's control and gain tasks (3, 4). The
      * loopback is paced from the esp_timer task, so a late decoder only
      * drops lines; it must never starve the receiver. */
-    if (xTaskCreate(video_task, "video", 4096, NULL, 2, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
+    /* Priority 4: above the receiver's control (3, ~8 ms of work per 50 ms
+     * tick) and gain observer (3), whose bursts would otherwise lap the
+     * 0.8 ms demod ring; equal to the 64-sample overload sentinel (4). The
+     * decoder blocks whenever it has caught up, and the 20 ms guard in the
+     * loop yields to the lower tasks if it ever cannot. (Board run 3: at
+     * priority 2 the video task got 10% of the CPU and max_us 35 ms.) */
+    if (xTaskCreate(video_task, "video", 4096, NULL, 4, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
     esp_timer_handle_t t;
     err = esp_timer_create(&ta, &t);

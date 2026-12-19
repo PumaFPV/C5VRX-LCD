@@ -77,6 +77,7 @@ typedef struct {
     uint64_t samples;        /* input samples consumed (skipped included) */
     uint64_t reads;          /* samples actually read */
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
+    uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */
     uint64_t lock_at;        /* absolute sample index of the first LOCKED line (0: never) */
 } cvbs_stats_t;
 

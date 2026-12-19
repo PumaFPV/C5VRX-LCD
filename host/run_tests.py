@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import cvbs_gen  # noqa: E402
 
 TOOL = os.path.join(HERE, "build", "cvbs_tool")
+EXTRA = []   # extra cvbs_tool arguments for every case (--extra "...")
 
 # name, generator kwargs, tool args, limits
 CASES = [
@@ -92,7 +93,7 @@ def run_case(name, gen, args, lim, out_dir, seconds=0.5):
     stats = os.path.join(tmp, "f.jsonl")
     nf = int(seconds * cvbs_gen.STD[gen["std"]]["field_rate"])
     check = nf - 3
-    cmd = [TOOL, raw, "--stats", stats, "--pgm", os.path.join(tmp, "f"), "--fields", f"{check}:{check}"] + targs
+    cmd = [TOOL, raw, "--stats", stats, "--pgm", os.path.join(tmp, "f"), "--fields", f"{check - 1}:{check}"] + targs + EXTRA
     summary = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
     fields = [json.loads(l) for l in open(stats)]
     res = dict(name=name, ok=True, why=[])
@@ -125,6 +126,9 @@ def run_case(name, gen, args, lim, out_dir, seconds=0.5):
     if len(bad) > (len(steady) // 4 if gen.get("dropouts") or lim.get("lost") else 0):
         fail(f"{len(bad)} fields with wrong length / no V lock")
     pgm = os.path.join(tmp, f"f_{check:05d}.pgm")
+    if not os.path.exists(pgm):   # --field-mask: the other parity was drawn
+        check -= 1
+        pgm = os.path.join(tmp, f"f_{check:05d}.pgm")
     if not os.path.exists(pgm):
         fail("no image")
         return res
@@ -152,7 +156,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="write decoded|reference PNGs here")
     ap.add_argument("-k", default=None, help="only cases containing this text")
+    ap.add_argument("--extra", default="", help="extra cvbs_tool arguments for every case")
     a = ap.parse_args()
+    EXTRA.extend(a.extra.split())
     if not os.path.exists(TOOL):
         sys.exit(f"build the tool first: {TOOL}")
     failed = 0

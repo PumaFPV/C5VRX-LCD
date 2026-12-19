@@ -120,3 +120,15 @@ pads, heap at boot without PSRAM.
   and relocks: `max_us` 35-55 ms per decode call, i.e. the video task is preempted for tens of ms
   and the 819 us demod ring laps. Added `Pc` (per-task CPU over 2 s, FreeRTOS run-time stats) to
   see what runs instead.
+
+## 2026-12-19: third live run, CPU budget
+
+- VTX is on R7 (5880 MHz, the scan was right); the run stepped to R1, where nothing transmits, and
+  the LCD kept the last picture ("froze").
+- `Pc` on R1: gain_obs (p3) 40%, gain_fast (p4) 21%, control (p3) 17%, esp_timer 9%, video (p2)
+  10-13%. The 200 us gain tick costs ~60% of the CPU, and control runs ~8 ms bursts that lap the
+  0.8 ms demod ring when video is below it.
+- Changes: video task priority 4; gain tick 500 us on this board (`RECEIVER_TICK_US`, trade-offs
+  in receiver.c); decoder coasts through the undrawn field (`field_mask`, LOCKED only; host tests
+  pass, single-field reads 0.24 -> 0.20 per sample); "no picture" screen (dark, status line) after
+  0.5 s without a drawn field.
