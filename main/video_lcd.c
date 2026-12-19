@@ -472,6 +472,9 @@ static void video_task(void *arg)
         }
         const uint64_t head = f->head();
         capture_service(f, head);
+        /* While capturing, only copy: with the decoder running the copy into
+         * PSRAM fell behind the ring every 15 k samples (board run 9). */
+        if (s_cap.active) { stats_service(); continue; }
         const uint32_t c0 = esp_cpu_get_cycle_count();
         const int64_t t0 = esp_timer_get_time();
         (void)cvbs_process(s_dec, head);

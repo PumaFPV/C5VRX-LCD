@@ -28,7 +28,7 @@ def main():
         if line.startswith("RAW_REFUSED"):
             raise SystemExit(line)
         if line.startswith("RAW_BEGIN"):
-            meta.update(dict(x.split("=") for x in line.split()[1:]))
+            meta.update({("n_gaps" if k == "gaps" else k): v for k, v in (x.split("=") for x in line.split()[1:])})
         elif line.startswith("RAW_GAP"):
             meta["gaps"].append(int(line.split("=")[1]))
         elif line.startswith("RAW_DATA"):
