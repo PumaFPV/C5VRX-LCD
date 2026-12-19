@@ -112,3 +112,11 @@ pads, heap at boot without PSRAM.
 - Fix: `acq_budget` (1024 samples per call while searching; the ring-lap logic jumps ahead), host
   check: lock still within 7 ms on clean and noisy captures. Video task priority 4 -> 2 (below
   the receiver's control/gain tasks); the loopback pacing stays in the esp_timer task.
+
+## 2026-12-19: second live run
+
+- `s` scan chose R7 5880 MHz (NTSC, quality 59); operator's VTX is on R1 (5658): to clarify.
+- Decoder sees video (vlock at times, period ~1270 = NTSC) but only 6-38% of syncs, many lost lines
+  and relocks: `max_us` 35-55 ms per decode call, i.e. the video task is preempted for tens of ms
+  and the 819 us demod ring laps. Added `Pc` (per-task CPU over 2 s, FreeRTOS run-time stats) to
+  see what runs instead.

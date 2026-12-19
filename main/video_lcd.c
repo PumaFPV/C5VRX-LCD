@@ -15,6 +15,7 @@
  *   Ps            per-second VSTAT lines on/off
  *   Pt            LCD offset test pattern for 5 s
  *   Pf <MHz>      LCD SPI clock (re-initialises the panel)   Pk  re-initialise the panel
+ *   Pc            per-task CPU over 2 s (FreeRTOS run-time stats)
  *   Po <x> <y>    LCD RAM offsets     Pm <hex>  MADCTL     Pi  inversion on/off
  *   Pl            4:3 letterbox on/off    Pd  OSD on/off
  *   Pp <0..3>     fields drawn: 0 both, 1 first, 2 second   Px <n|l|b> filter
@@ -68,7 +69,7 @@ static volatile uint32_t s_reinit_hz;
 /* LCD changes asked by the console, carried out by the video task: the SPI
  * device must only ever be used from one task (a console-task MADCTL write
  * while rows were in flight hit an SPI bus-lock assert and rebooted). */
-static volatile bool s_apply_req, s_test_req;
+static volatile bool s_apply_req, s_test_req, s_cpu_req;
 static lcd_settings_t s_apply_set;
 static uint8_t s_row_copy[W];
 
@@ -527,6 +528,7 @@ void video_lcd_command(const char *line)
     case 'f': { const unsigned mhz = (unsigned)atoi(line);
         if (mhz < 1u || mhz > 80u) { printf("LCD spi=%lu Hz (Pf <MHz> to change, re-initialises the panel)\n", (unsigned long)lcd_settings()->spi_hz); break; }
         s_reinit_hz = mhz * 1000000u; s_reinit = true; printf("LCD re-init at %u MHz\n", mhz); break; }
+    case 'c': s_cpu_req = true; printf("TASKCPU measuring 2 s\n"); break;
     case 'k': s_reinit_hz = 0; s_reinit = true; printf("LCD re-init\n"); break;
     case 'l': s_letterbox = !s_letterbox; s_reconfig = true; printf("LETTERBOX %u\n", s_letterbox); break;
     case 'd': s_osd = !s_osd; printf("OSD %u\n", s_osd); break;
@@ -540,6 +542,31 @@ void video_lcd_command(const char *line)
     }
 }
 
+/* Per-task CPU over 2 s (FreeRTOS run-time stats), from the console task. */
+static void task_cpu_report(void)
+{
+    enum { MAX_TASKS = 28 };
+    TaskStatus_t *a = calloc(2u * MAX_TASKS, sizeof(TaskStatus_t));
+    if (!a) { printf("TASKCPU no memory\n"); return; }
+    TaskStatus_t *b = a + MAX_TASKS;
+    configRUN_TIME_COUNTER_TYPE t0 = 0, t1 = 0;
+    const UBaseType_t n0 = uxTaskGetSystemState(a, MAX_TASKS, &t0);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    const UBaseType_t n1 = uxTaskGetSystemState(b, MAX_TASKS, &t1);
+    const uint64_t total = (uint64_t)(t1 - t0);
+    printf("TASKCPU window_us=%llu", (unsigned long long)total);
+    for (UBaseType_t i = 0; i < n1 && total; ++i) {
+        configRUN_TIME_COUNTER_TYPE before = 0;
+        for (UBaseType_t j = 0; j < n0; ++j)
+            if (a[j].xHandle == b[i].xHandle) { before = a[j].ulRunTimeCounter; break; }
+        const uint64_t used = (uint64_t)(b[i].ulRunTimeCounter - before);
+        const unsigned pm = (unsigned)(used * 1000u / total);
+        if (pm) printf(" %s(p%u)=%u.%u%%", b[i].pcTaskName, (unsigned)b[i].uxCurrentPriority, pm / 10u, pm % 10u);
+    }
+    printf("\n");
+    free(a);
+}
+
 static void hex_line(const char *tag, unsigned a, unsigned b, const uint8_t *p, unsigned n)
 {
     static const char hex[] = "0123456789abcdef";
@@ -551,6 +578,7 @@ static void hex_line(const char *tag, unsigned a, unsigned b, const uint8_t *p, 
 
 void video_lcd_console_poll(void)
 {
+    if (s_cpu_req) { s_cpu_req = false; task_cpu_report(); }
     if (s_grab_band >= 0 && s_grab_ready) {
         const unsigned band = (unsigned)s_grab_band, b0 = band * s_grab_band_rows;
         if (band == 0) printf("GRAB_BEGIN w=%u h=%u y0=%u letterbox=%u\n", W, s_h, s_y0, s_letterbox);
