@@ -60,11 +60,16 @@ static uint32_t s_ticket[BLOCKS];
 static unsigned s_cur, s_rows_in_block;
 static uint16_t s_next_row = NO_ROW, s_y0, s_h = H;
 static uint16_t s_lut[256];            /* gray -> RGB565, byte-swapped for SPI */
-static bool s_osd = true, s_letterbox;
+static bool s_osd = true, s_letterbox = true;   /* 4:3 picture at 284 x 213 by default; Pl toggles */
 static volatile bool s_stats_on = true;
 static volatile int64_t s_pause_until;
 static volatile bool s_reconfig, s_reinit, s_bars;
 static volatile uint32_t s_reinit_hz;
+/* LCD changes asked by the console, carried out by the video task: the SPI
+ * device must only ever be used from one task (a console-task MADCTL write
+ * while rows were in flight hit an SPI bus-lock assert and rebooted). */
+static volatile bool s_apply_req, s_test_req;
+static lcd_settings_t s_apply_set;
 static uint8_t s_row_copy[W];
 
 /* statistics, reset every second */
@@ -390,10 +395,29 @@ static void video_task(void *arg)
             s_bars = true;
             s_next_row = NO_ROW;
         }
+        if (s_apply_req && queue_idle()) {
+            s_apply_req = false;
+            (void)lcd_apply(&s_apply_set);
+            s_next_row = NO_ROW;
+            printf("LCD madctl=0x%02x off=%u,%u invert=%u\n", lcd_settings()->madctl, lcd_settings()->x_off,
+                   lcd_settings()->y_off, lcd_settings()->invert);
+        }
+        if (s_test_req && queue_idle()) {
+            s_test_req = false;
+            s_pause_until = esp_timer_get_time() + 5000000;
+            (void)lcd_test_pattern();
+            s_bars = true;          /* redraw the letterbox bars afterwards */
+            s_next_row = NO_ROW;
+            printf("LCD test pattern: white 1-px frame, red TL, green TR, blue BL, white centre (5 s)\n");
+        }
         if (s_reconfig) { s_reconfig = false; apply_geometry(); }
         if (s_bars && !s_ui_active && queue_idle()) {
             s_bars = false;
             if (s_y0) { (void)lcd_fill(0, 0, W, s_y0, 0); (void)lcd_fill(0, (uint16_t)(s_y0 + s_h), W, (uint16_t)(H - s_y0 - s_h), 0); }
+            /* The fill opened its own window: the decoder must open a new one
+             * for its next row, or the rest of the field lands in the bar
+             * (seen: bottom bar left with stale picture lines). */
+            s_next_row = NO_ROW;
         }
         ui_service();
         const video_feed_t *f = feed();
@@ -483,13 +507,16 @@ void video_lcd_command(const char *line)
         break;
     }
     case 's': s_stats_on = !s_stats_on; printf("VSTAT %s\n", s_stats_on ? "on" : "off"); break;
-    case 't': s_pause_until = esp_timer_get_time() + 5000000; vTaskDelay(pdMS_TO_TICKS(20)); (void)lcd_test_pattern();
-        printf("LCD test pattern: white 1-px frame, red TL, green TR, blue BL, white centre (5 s)\n"); break;
-    case 'o': { unsigned x = 0, y = 0; if (sscanf(line, "%u %u", &x, &y) == 2) { ls.x_off = (uint16_t)x; ls.y_off = (uint16_t)y; (void)lcd_apply(&ls); }
-        printf("LCD off=%u,%u\n", lcd_settings()->x_off, lcd_settings()->y_off); break; }
-    case 'm': { unsigned m = 0; if (sscanf(line, "%x", &m) == 1) { ls.madctl = (uint8_t)m; (void)lcd_apply(&ls); }
-        printf("LCD madctl=0x%02x\n", lcd_settings()->madctl); break; }
-    case 'i': ls.invert = !ls.invert; (void)lcd_apply(&ls); printf("LCD invert=%u\n", ls.invert); break;
+    case 't': s_test_req = true; break;
+    case 'o': { unsigned x = 0, y = 0;
+        if (sscanf(line, "%u %u", &x, &y) == 2) { ls.x_off = (uint16_t)x; ls.y_off = (uint16_t)y; s_apply_set = ls; s_apply_req = true; }
+        else printf("LCD off=%u,%u\n", ls.x_off, ls.y_off);
+        break; }
+    case 'm': { unsigned m = 0;
+        if (sscanf(line, "%x", &m) == 1) { ls.madctl = (uint8_t)m; s_apply_set = ls; s_apply_req = true; }
+        else printf("LCD madctl=0x%02x\n", ls.madctl);
+        break; }
+    case 'i': ls.invert = !ls.invert; s_apply_set = ls; s_apply_req = true; break;
     case 'f': { const unsigned mhz = (unsigned)atoi(line);
         if (mhz < 1u || mhz > 80u) { printf("LCD spi=%lu Hz (Pf <MHz> to change, re-initialises the panel)\n", (unsigned long)lcd_settings()->spi_hz); break; }
         s_reinit_hz = mhz * 1000000u; s_reinit = true; printf("LCD re-init at %u MHz\n", mhz); break; }

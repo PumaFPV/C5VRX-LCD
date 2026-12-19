@@ -73,3 +73,14 @@ pads, heap at boot without PSRAM.
   `Pf <MHz>` / `Pk` to change the clock / re-initialise at runtime.
 - Tooling: the USB console wedged when a tool wrote to a board that wasn't reading; `serial_log.py`
   now has `--wait` (open on plug-in without touching DTR/RTS), write timeouts and a clean close.
+
+## 2026-12-19: LCD clock, orientation, letterbox (board)
+
+- SPI clock 40/60/80 MHz all clean on the panel; default 40 MHz (25 fps needs >= 27 Mbit/s).
+- Offsets 0,0 confirmed (1-px border visible on all edges).
+- Console LCD commands ran in the console task while the video task used the SPI device:
+  `Pm` hit an SPI bus-lock assert and rebooted. All LCD operations now run in the video task.
+- Letterbox bars were drawn mid-field without reopening the decoder's window, so the rest of
+  that field went into the bottom bar and stayed there. Fixed; letterbox (4:3, 284 x 213) is
+  now the default.
+- Orientation: still to confirm (the MADCTL 0xE0 trial rebooted into the default 0x60).
