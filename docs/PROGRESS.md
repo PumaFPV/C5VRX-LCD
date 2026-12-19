@@ -25,3 +25,39 @@ Operator decision 2026-12-19: video goes to the LCD only, no composite/analog ou
   sigma 6 (sync SNR ~5 dB). Geometry shift 0. Clean PSNR 26-27 dB (limited by
   the 6-bit input). Reads per input sample: 0.40 (linear), 0.57 (box), against
   the brief's budget of 12 CPU cycles per sample. Not yet run on the target.
+
+## 2026-12-19 — M0: recon (done)
+
+`docs/PORT_NOTES.md`. Main findings: upstream is C5VRX-5, not the C5VRX-3 layout the
+brief describes; IQ reaches PARLIO RX through eight physical pads (GPIO-matrix
+loopback) and upstream's pads collide with LCD CS/power, I2C, the amp enable and a
+100 nF pin on this board; chosen pads {7,8,9,11 | 0,10,27,12} need the shuttle
+daughterboard removed and GPIO1 low. 3 AHB GDMA pairs: PARLIO RX + BitScrambler
+loopback + SPI LCD fit. Unmodified upstream builds on IDF 6.0.2 with the pinned PHY.
+
+## 2026-12-19 — M1/M4 code: board port, LCD stage, synthetic source (built, NOT yet run on the board)
+
+- Board selection `-DC5VRX_BOARD=sensairshuttle` (`CMakeLists.txt`), one board header
+  (`main/board_sensairshuttle.h`), `sdkconfig.defaults.sensairshuttle` (16 MB) plus the
+  PSRAM overlay unless `-DC5VRX_PSRAM=0`. The XIAO build is unchanged.
+- Upstream changes, all behind `C5VRX_BOARD_SENSAIRSHUTTLE`: IQ pads (`rf.h`), PARLIO TX on
+  no pads (`transport.c`, as the upstream FPGA_IQ experiment does), Clock Pin D10 off,
+  menu/status/splash drawn on the LCD from the UI rows without a composite GDMA chain
+  (`menu.c`), no C5VRX logo or name on the derivative's screens (`menu.c`, `menu_ui.c`),
+  console prefix `P` (`console.c`), amp off and LCD stage start (`main.c`).
+- `main/lcd_panel.c`: ST7789P3 init (esp-board-manager register values), CS held low, one
+  window per field, async row blocks, offset test pattern. `main/video_lcd.c`: 200 us
+  timer-driven video task, decoder, gray->RGB565 LUT, 3 x 4-row DMA blocks with drop
+  instead of stall, 2x 5x7 OSD, banded frame grab, raw capture, VSTAT lines, LCD menu.
+- `components/cvbs_decoder/cvbs_synth.c`: integer-only on-target PAL/NTSC test card (host
+  check: both standards decode, lock < 2 ms). `-DC5VRX_SYNTH=1` boots console + LCD only.
+- `tools/grab_frame.py`, `tools/capture_raw.py` (pyserial, DTR/RTS low).
+- Live video (M3) is not wired yet: in the receiver build the LCD shows the splash and
+  menu, and the decoder waits for the demod feed (`transport_demod_feed()`).
+
+Static HP SRAM left (idf.py size): PSRAM build 33.7 KB, PSRAM-off build 21.5 KB (upstream XIAO 35.2 KB);
+the PSRAM-off boot no longer allocates the composite menu chain (~18-22 KB at the old boot peak).
+
+Open: LCD offsets and MADCTL orientation (test pattern), maximum SPI clock through the
+GPIO matrix (SPI2 IOMUX pins are 6/7, the LCD is on 23/24), IQ sampling phase on these
+pads, heap at boot without PSRAM.

@@ -45,6 +45,10 @@ typedef struct {
     /* Horizontal crop of the active line, in 1/1000 of the nominal active
      * width (0 = none). Trims overscan and edge blanking. */
     uint16_t hcrop_permille;
+    /* Fields to output: bit 0 first field, bit 1 second field; 0 = both.
+     * A display slower than 50 fields/s draws one parity (no interlace bob)
+     * and the decoder skips the other field's rows entirely. */
+    uint8_t field_mask;
 } cvbs_config_t;
 
 /* Per-field quality, also kept as running totals in cvbs_stats_t. */
@@ -96,6 +100,8 @@ void cvbs_reset_lock(cvbs_decoder_t *d);
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
 cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d);
 cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d);
+/* Parity of the field being decoded (0 first, 1 second), valid while V-locked. */
+uint8_t cvbs_parity(const cvbs_decoder_t *d);
 /* Absolute sample index up to which the decoder no longer needs samples:
  * the producer may overwrite anything older. */
 uint64_t cvbs_consumed(const cvbs_decoder_t *d);

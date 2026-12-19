@@ -200,6 +200,7 @@ void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d) { return &d->st; }
 cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d) { return d->lock; }
 cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d) { return d->std; }
+uint8_t cvbs_parity(const cvbs_decoder_t *d) { return d->parity; }
 uint64_t cvbs_consumed(const cvbs_decoder_t *d)
 {
     if (d->lock == CVBS_UNLOCKED) return d->scan;
@@ -600,7 +601,8 @@ static unsigned process_line(cvbs_decoder_t *d)
             d->blank_q8 += (porch - d->blank_q8) >> 4;
         }
     }
-    if (active && d->vlocked && d->lock != CVBS_UNLOCKED)
+    const bool wanted = !d->cfg.field_mask || (d->cfg.field_mask >> d->parity) & 1u;
+    if (active && wanted && d->vlocked && d->lock != CVBS_UNLOCKED)
         rows = output_line(d, (unsigned)(d->k - fk), line_q8);
 
     d->p_q8 += (uint64_t)d->period_q8;

@@ -22,7 +22,11 @@
 #ifdef C5VRX_HWX
 #include "hwx.h"
 #endif
-#ifdef HWX_IQ_GPIO_NUMS
+#if defined(C5VRX_BOARD_SENSAIRSHUTTLE)
+/* C5VRX-LCD port: SensairShuttle pads (board_sensairshuttle.h, docs/PORT_NOTES.md). */
+#include "board_sensairshuttle.h"
+#define RF_IQ_GPIO_NUMS BOARD_IQ_GPIO_NUMS
+#elif defined(HWX_IQ_GPIO_NUMS)
 #define RF_IQ_GPIO_NUMS HWX_IQ_GPIO_NUMS
 #else
 #define RF_IQ_GPIO_NUMS {1, 0, 25, 2, 27, 5, 3, 4}

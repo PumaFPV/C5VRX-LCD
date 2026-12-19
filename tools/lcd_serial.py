@@ -1,0 +1,52 @@
+"""C5VRX-LCD port: shared serial helper for grab_frame.py / capture_raw.py.
+
+Part of a derivative of C5VRX by Twotoz and the C5VRX contributors. GPL-3.0-only.
+Opens the USB Serial/JTAG console with DTR/RTS low (no reset), sends one
+'P' command line and yields the reply lines.
+"""
+import glob
+import sys
+import time
+
+import serial  # pyserial (in the ESP-IDF Python environment)
+
+
+def find_port(port=None):
+    if port:
+        return port
+    ports = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/tty.usbmodem*"))
+    if len(ports) != 1:
+        sys.exit(f"pass --port (found {ports or 'no port'})")
+    return ports[0]
+
+
+def open_port(port):
+    s = serial.Serial()
+    s.port = find_port(port)
+    s.baudrate = 115200
+    s.timeout = 0.5
+    s.dtr = False
+    s.rts = False
+    s.open()
+    return s
+
+
+def command(ser, line, until, timeout=30.0, start=None):
+    """Send 'P' + line, yield decoded lines until one starts with `until`."""
+    ser.reset_input_buffer()
+    ser.write(b"P" + line.encode() + b"\n")
+    ser.flush()
+    end = time.time() + timeout
+    buf = b""
+    while time.time() < end:
+        chunk = ser.read(4096)
+        if not chunk:
+            continue
+        buf += chunk
+        while b"\n" in buf:
+            raw, buf = buf.split(b"\n", 1)
+            text = raw.decode(errors="replace").strip()
+            yield text
+            if text.startswith(until):
+                return
+    raise TimeoutError(f"no {until} within {timeout} s")

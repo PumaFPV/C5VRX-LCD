@@ -1,0 +1,516 @@
+/* C5VRX-LCD port: composite decoder + LCD output stage (see video_lcd.h).
+ * Part of a derivative of C5VRX by Twotoz and the C5VRX contributors.
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * One task: a 200 us timer notification wakes it; it asks the feed for its
+ * write position, runs the portable decoder up to it, and the decoder's row
+ * callback converts gray rows to RGB565 into small DMA blocks queued to the
+ * LCD. No frame buffer: the LCD keeps old pixels where rows are missing.
+ * When the SPI cannot keep up, rows are dropped (counted), the decoder is
+ * never stalled.
+ *
+ * Console (prefix 'P', one line):
+ *   Pg            grab the displayed picture (tools/grab_frame.py)
+ *   Pr <KiB>      capture <KiB> raw samples from the feed (tools/capture_raw.py)
+ *   Ps            per-second VSTAT lines on/off
+ *   Pt            LCD offset test pattern for 5 s
+ *   Po <x> <y>    LCD RAM offsets     Pm <hex>  MADCTL     Pi  inversion on/off
+ *   Pl            4:3 letterbox on/off    Pd  OSD on/off
+ *   Pp <0..3>     fields drawn: 0 both, 1 first, 2 second   Px <n|l|b> filter
+ *   Pn <codes>    synthetic source noise
+ */
+#include "video_lcd.h"
+#include "lcd_panel.h"
+#include "board_sensairshuttle.h"
+#include "cvbs_decoder.h"
+#include "cvbs_synth.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_attr.h"
+#include "esp_cpu.h"
+#include "esp_heap_caps.h"
+#include "esp_private/esp_clk.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "menu_raster.h"
+#include "rf.h"
+
+#define W BOARD_LCD_W
+#define H BOARD_LCD_H
+#define BLOCK_ROWS 4u
+#define BLOCKS 3u
+#define TICK_US 200
+#define LETTERBOX_H 213u
+#define SYNTH_RING (32u * 1024u)
+#define NO_ROW 0xffffu
+
+/* ---------------- state ---------------- */
+static TaskHandle_t s_task;
+static video_source_t s_src;
+static cvbs_decoder_t *s_dec;
+static uint8_t s_dec_mem[1024] __attribute__((aligned(8)));
+static cvbs_config_t s_cfg;
+static const uint8_t *s_attached;
+
+static DMA_ATTR uint16_t s_block[BLOCKS][BLOCK_ROWS * W];
+static uint32_t s_ticket[BLOCKS];
+static unsigned s_cur, s_rows_in_block;
+static uint16_t s_next_row = NO_ROW, s_y0, s_h = H;
+static uint16_t s_lut[256];            /* gray -> RGB565, byte-swapped for SPI */
+static bool s_osd = true, s_letterbox;
+static volatile bool s_stats_on = true;
+static volatile int64_t s_pause_until;
+static volatile bool s_reconfig, s_reinit, s_bars;
+static uint8_t s_row_copy[W];
+
+/* statistics, reset every second */
+static struct {
+    uint32_t drawn, fields, rows, drops, found, missed, lost, max_us;
+    uint64_t cycles;
+    cvbs_field_info_t last;
+} s_st;
+static uint32_t s_fps;
+
+/* ---------------- feeds ---------------- */
+static uint8_t *s_synth_ring;
+static cvbs_synth_t s_synth;
+static int64_t s_synth_t0;
+static uint32_t s_synth_stalls;
+
+static uint64_t synth_head(void)
+{
+    const uint64_t now = (uint64_t)(esp_timer_get_time() - s_synth_t0) * 20u;
+    /* Never overwrite what the decoder still needs: a slow decoder stretches
+     * synthetic time (counted) instead of losing lines. */
+    const uint64_t limit = (s_dec ? cvbs_consumed(s_dec) : 0u) + SYNTH_RING - 2048u;
+    uint64_t target = now < limit ? now : limit;
+    if (now > limit) ++s_synth_stalls;
+    if (target > s_synth.produced) cvbs_synth_fill(&s_synth, s_synth_ring, SYNTH_RING, 1, target);
+    return s_synth.produced;
+}
+
+static video_feed_t s_synth_feed = {.ring_samples = SYNTH_RING, .stride = 1, .head = synth_head};
+
+__attribute__((weak)) const video_feed_t *transport_demod_feed(void) { return NULL; }
+
+static const video_feed_t *feed(void)
+{
+    return s_src == VIDEO_SRC_SYNTH ? &s_synth_feed : transport_demod_feed();
+}
+
+/* ---------------- OSD: 5x7 font at 2x ---------------- */
+static const char k_chars[] = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:-%/";
+static const uint8_t k_font[][5] = {
+    {0, 0, 0, 0, 0},
+    {0x3E, 0x51, 0x49, 0x45, 0x3E}, {0x00, 0x42, 0x7F, 0x40, 0x00}, {0x42, 0x61, 0x51, 0x49, 0x46},
+    {0x21, 0x41, 0x45, 0x4B, 0x31}, {0x18, 0x14, 0x12, 0x7F, 0x10}, {0x27, 0x45, 0x45, 0x45, 0x39},
+    {0x3C, 0x4A, 0x49, 0x49, 0x30}, {0x01, 0x71, 0x09, 0x05, 0x03}, {0x36, 0x49, 0x49, 0x49, 0x36},
+    {0x06, 0x49, 0x49, 0x29, 0x1E},
+    {0x7E, 0x11, 0x11, 0x11, 0x7E}, {0x7F, 0x49, 0x49, 0x49, 0x36}, {0x3E, 0x41, 0x41, 0x41, 0x22},
+    {0x7F, 0x41, 0x41, 0x22, 0x1C}, {0x7F, 0x49, 0x49, 0x49, 0x41}, {0x7F, 0x09, 0x09, 0x09, 0x01},
+    {0x3E, 0x41, 0x49, 0x49, 0x7A}, {0x7F, 0x08, 0x08, 0x08, 0x7F}, {0x00, 0x41, 0x7F, 0x41, 0x00},
+    {0x20, 0x40, 0x41, 0x3F, 0x01}, {0x7F, 0x08, 0x14, 0x22, 0x41}, {0x7F, 0x40, 0x40, 0x40, 0x40},
+    {0x7F, 0x02, 0x0C, 0x02, 0x7F}, {0x7F, 0x04, 0x08, 0x10, 0x7F}, {0x3E, 0x41, 0x41, 0x41, 0x3E},
+    {0x7F, 0x09, 0x09, 0x09, 0x06}, {0x3E, 0x41, 0x51, 0x21, 0x5E}, {0x7F, 0x09, 0x19, 0x29, 0x46},
+    {0x46, 0x49, 0x49, 0x49, 0x31}, {0x01, 0x01, 0x7F, 0x01, 0x01}, {0x3F, 0x40, 0x40, 0x40, 0x3F},
+    {0x1F, 0x20, 0x40, 0x20, 0x1F}, {0x3F, 0x40, 0x38, 0x40, 0x3F}, {0x63, 0x14, 0x08, 0x14, 0x63},
+    {0x07, 0x08, 0x70, 0x08, 0x07}, {0x61, 0x51, 0x49, 0x45, 0x43},
+    {0x00, 0x60, 0x60, 0x00, 0x00}, {0x00, 0x36, 0x36, 0x00, 0x00}, {0x08, 0x08, 0x08, 0x08, 0x08},
+    {0x23, 0x13, 0x08, 0x64, 0x62}, {0x20, 0x10, 0x08, 0x04, 0x02},
+};
+#define OSD_SCALE 2u
+#define OSD_X 4u
+#define OSD_Y 3u
+#define OSD_ROWS (7u * OSD_SCALE)
+static char s_osd_text[24];
+
+/* Draw the OSD line into one gray row (row index inside the picture). */
+static void osd_row(uint8_t *px, unsigned row)
+{
+    if (row < OSD_Y || row >= OSD_Y + OSD_ROWS) return;
+    const unsigned fy = (row - OSD_Y) / OSD_SCALE;
+    unsigned x = OSD_X;
+    for (const char *c = s_osd_text; *c && x + 6u * OSD_SCALE <= W; ++c) {
+        const char *p = strchr(k_chars, *c);
+        const unsigned idx = p ? (unsigned)(p - k_chars) : 0u;
+        for (unsigned col = 0; col < 6u; ++col) {
+            const bool on = col < 5u && (k_font[idx][col] >> fy) & 1u;
+            for (unsigned s = 0; s < OSD_SCALE; ++s) {
+                /* white text with a dark halo column for contrast */
+                px[x + col * OSD_SCALE + s] = on ? 255 : (uint8_t)(px[x + col * OSD_SCALE + s] / 3u);
+            }
+        }
+        x += 6u * OSD_SCALE;
+    }
+}
+
+/* ---------------- grab and raw capture ---------------- */
+static uint8_t *s_grab;                /* GRAB_BAND rows */
+static unsigned s_grab_band_rows;
+static volatile int s_grab_band = -1;  /* band being captured, -1 idle */
+static volatile bool s_grab_ready;
+static uint32_t s_grab_rows_seen;
+
+static struct {
+    uint8_t *buf;
+    uint32_t want, have, gaps;
+    uint64_t next;
+    volatile bool active, ready;
+    uint32_t gap_at[16];
+} s_cap;
+
+static void capture_service(const video_feed_t *f, uint64_t head)
+{
+    if (!s_cap.active) return;
+    const uint64_t oldest = head > f->ring_samples - 1024u ? head - (f->ring_samples - 1024u) : 0u;
+    if (s_cap.next < oldest) {
+        if (s_cap.have && s_cap.gaps < 16u) s_cap.gap_at[s_cap.gaps] = s_cap.have;
+        if (s_cap.have) ++s_cap.gaps;
+        s_cap.next = oldest;
+    }
+    const uint32_t mask = f->ring_samples - 1u;
+    while (s_cap.next < head && s_cap.have < s_cap.want)
+        s_cap.buf[s_cap.have++] = f->ring[(uint32_t)(s_cap.next++ & mask) * f->stride];
+    if (s_cap.have >= s_cap.want) { s_cap.active = false; s_cap.ready = true; }
+}
+
+/* ---------------- LCD row path ---------------- */
+static void make_lut(void)
+{
+    for (unsigned g = 0; g < 256u; ++g) {
+        const uint16_t c = (uint16_t)(((g >> 3) << 11) | ((g >> 2) << 5) | (g >> 3));
+        s_lut[g] = (uint16_t)((c >> 8) | (c << 8));
+    }
+}
+
+static bool queue_idle(void)
+{
+    const uint32_t last = s_ticket[(s_cur + BLOCKS - 1u) % BLOCKS];
+    return (int32_t)(lcd_blocks_done() - last) >= 0 && (int32_t)(lcd_blocks_done() - s_ticket[s_cur]) >= 0;
+}
+
+static void flush_block(void)
+{
+    if (!s_rows_in_block) return;
+    const uint32_t t = lcd_queue(s_block[s_cur], s_rows_in_block * W * 2u);
+    if (t) s_ticket[s_cur] = t;
+    s_cur = (s_cur + 1u) % BLOCKS;
+    s_rows_in_block = 0;
+}
+
+static volatile bool s_ui_active;
+
+static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
+{
+    (void)ctx;
+    ++s_st.rows;
+    if (s_ui_active || !lcd_ready() || esp_timer_get_time() < s_pause_until) return;
+    if (row != s_next_row) {
+        flush_block();
+        /* A new window needs an idle SPI queue: tx_param waits for it, and
+         * the decoder must not wait. Normally true at field start. */
+        if (!queue_idle() || lcd_window(0, (uint16_t)(s_y0 + row), W, (uint16_t)(s_h - row)) != ESP_OK) {
+            ++s_st.drops;
+            s_next_row = NO_ROW;
+            return;
+        }
+        s_next_row = row;
+    }
+    if (s_rows_in_block == 0 && (int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) {
+        /* The block is still being sent: drop, and reopen the window later. */
+        ++s_st.drops;
+        s_next_row = NO_ROW;
+        return;
+    }
+    const uint8_t *src = px;
+    if (s_osd && row >= OSD_Y && row < OSD_Y + OSD_ROWS) {
+        memcpy(s_row_copy, px, width);
+        osd_row(s_row_copy, row);
+        src = s_row_copy;
+    }
+    uint16_t *dst = s_block[s_cur] + s_rows_in_block * W;
+    for (unsigned i = 0; i < width; ++i) dst[i] = s_lut[src[i]];
+    if (s_grab_band >= 0) {
+        const unsigned b0 = (unsigned)s_grab_band * s_grab_band_rows;
+        if (row >= b0 && row < b0 + s_grab_band_rows) {
+            memcpy(s_grab + (row - b0) * W, src, width);
+            ++s_grab_rows_seen;
+        }
+    }
+    ++s_rows_in_block;
+    s_next_row = (uint16_t)(row + 1u);
+    if (s_rows_in_block == BLOCK_ROWS || row + 1u == s_h) flush_block();
+}
+
+static void on_field(void *ctx, const cvbs_field_info_t *f)
+{
+    (void)ctx;
+    ++s_st.fields;
+    s_st.found += f->syncs_found;
+    s_st.missed += f->syncs_missed;
+    s_st.lost += f->lines_lost;
+    s_st.last = *f;
+    if (f->rows_out) {
+        flush_block();
+        ++s_st.drawn;
+        if (s_grab_band >= 0) {
+            if (s_grab_rows_seen >= s_grab_band_rows) s_grab_ready = true;
+            s_grab_rows_seen = 0;
+        }
+    }
+    s_next_row = NO_ROW;
+}
+
+/* ---------------- menu / status screens ---------------- */
+/* menu.c: the current UI rows (384 x 56 logical pixels as DAC codes). */
+const uint8_t *menu_ui_rows(void);
+extern volatile bool s_menu_active;
+
+static void draw_ui(void)
+{
+    const uint8_t *ui = menu_ui_rows();
+    if (!ui || !queue_idle()) return;
+    /* 56 rows x 4 = 224 LCD rows, centred; 384 columns scaled to 284. */
+    const unsigned y0 = (H - MENU_UI_LINES * 4u) / 2u;
+    if (lcd_window(0, (uint16_t)y0, W, MENU_UI_LINES * 4u) != ESP_OK) return;
+    for (unsigned r = 0; r < MENU_UI_LINES; ++r) {
+        uint16_t *dst = s_block[s_cur];
+        for (unsigned x = 0; x < W; ++x) {
+            const unsigned col = x * MENU_UI_WIDTH / W;
+            const unsigned sample = col * MENU_UI_X_SCALE_NUM / MENU_UI_X_SCALE_DEN + 2u;
+            const int code = ui[r * MENU_UI_BYTES + (sample < MENU_UI_BYTES ? sample : MENU_UI_BYTES - 1u)];
+            int g = (code - 20) * 255 / 40;   /* black 20 .. white 60 */
+            dst[x] = s_lut[g < 0 ? 0 : g > 255 ? 255 : g];
+        }
+        for (unsigned k = 1; k < 4u; ++k) memcpy(dst + k * W, dst, W * 2u);
+        while ((int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) vTaskDelay(1);
+        s_rows_in_block = 4u;
+        flush_block();
+    }
+}
+
+static void ui_service(void)
+{
+    static int64_t next;
+    const bool want = s_menu_active;
+    if (want != s_ui_active) {
+        s_ui_active = want;
+        if (want) { (void)lcd_fill(0, 0, W, H, 0x0000); next = 0; }
+        else { s_bars = true; s_next_row = NO_ROW; }
+    }
+    if (!s_ui_active) return;
+    const int64_t now = esp_timer_get_time();
+    if (now < next) return;
+    next = now + 100000;
+    draw_ui();
+}
+
+/* ---------------- task ---------------- */
+static void apply_geometry(void)
+{
+    s_h = s_letterbox ? LETTERBOX_H : H;
+    s_y0 = (uint16_t)((H - s_h) / 2u);
+    s_cfg.height = s_h;
+    if (s_dec) cvbs_reconfigure(s_dec, &s_cfg);
+    s_bars = true;
+}
+
+static void stats_service(void)
+{
+    static int64_t next;
+    const int64_t now = esp_timer_get_time();
+    if (!next) next = now + 1000000;
+    if (now < next) return;
+    next += 1000000;
+    const cvbs_stats_t *t = cvbs_stats(s_dec);
+    s_fps = s_st.drawn;
+    const uint32_t lines = s_st.found + s_st.missed;
+    const unsigned cpu = (unsigned)(s_st.cycles * 100u / esp_clk_cpu_freq());
+    static const char *const lock_name[] = {"NONE", "LOCKING", "LOCKED"};
+    const cvbs_lock_t lk = cvbs_lock_state(s_dec);
+    if (s_stats_on)
+        printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
+               "cpu=%u%% max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu\n",
+               s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
+               lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
+               (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
+               (unsigned long)s_st.missed, (unsigned long)s_st.lost, (unsigned long)t->relocks, cpu,
+               (unsigned long)s_st.max_us, (unsigned long)s_st.drops, s_st.last.tip, s_st.last.blank,
+               s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
+               (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
+               (unsigned long)s_synth_stalls);
+    /* OSD: channel, lock, sync %, fps */
+    const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
+    snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luFPS", ch ? ch->name : "SYN",
+             lk == CVBS_LOCKED ? (s_st.last.vlocked ? "LOCK" : "HLOCK") : "NOSYNC",
+             (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)s_st.drawn);
+    memset(&s_st, 0, sizeof(s_st));
+}
+
+static void IRAM_ATTR tick(void *arg)
+{
+    (void)arg;
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+static void video_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+        if (s_reinit) {
+            s_reinit = false;
+            lcd_settings_t ls = *lcd_settings();
+            (void)lcd_init(&ls);
+            s_next_row = NO_ROW;
+        }
+        if (s_reconfig) { s_reconfig = false; apply_geometry(); }
+        if (s_bars && !s_ui_active && queue_idle()) {
+            s_bars = false;
+            if (s_y0) { (void)lcd_fill(0, 0, W, s_y0, 0); (void)lcd_fill(0, (uint16_t)(s_y0 + s_h), W, (uint16_t)(H - s_y0 - s_h), 0); }
+        }
+        ui_service();
+        const video_feed_t *f = feed();
+        if (!f || !f->ring) { stats_service(); continue; }
+        if (f->ring != s_attached) {
+            s_attached = f->ring;
+            cvbs_attach(s_dec, f->ring, f->ring_samples, f->stride, f->head());
+        }
+        const uint64_t head = f->head();
+        capture_service(f, head);
+        const uint32_t c0 = esp_cpu_get_cycle_count();
+        const int64_t t0 = esp_timer_get_time();
+        (void)cvbs_process(s_dec, head);
+        s_st.cycles += (uint32_t)(esp_cpu_get_cycle_count() - c0);
+        const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+        if (us > s_st.max_us) s_st.max_us = us;
+        stats_service();
+    }
+}
+
+esp_err_t video_lcd_start(video_source_t src)
+{
+    s_src = src;
+    make_lut();
+    lcd_settings_t ls;
+    lcd_default_settings(&ls);
+    esp_err_t err = lcd_init(&ls);
+    if (err != ESP_OK) return err;
+    if (cvbs_decoder_size() > sizeof(s_dec_mem)) return ESP_ERR_NO_MEM;
+    s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
+                            .hcrop_permille = 0, .field_mask = 1};
+    s_dec = cvbs_init(s_dec_mem, &s_cfg);
+    cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
+    apply_geometry();
+    if (src == VIDEO_SRC_SYNTH) {
+        s_synth_ring = heap_caps_malloc(SYNTH_RING, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_synth_ring) return ESP_ERR_NO_MEM;
+        cvbs_synth_init(&s_synth, false);
+        s_synth_feed.ring = s_synth_ring;
+        s_synth_t0 = esp_timer_get_time();
+    }
+    if (xTaskCreate(video_task, "video", 4096, NULL, 4, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
+    const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
+    esp_timer_handle_t t;
+    err = esp_timer_create(&ta, &t);
+    if (err == ESP_OK) err = esp_timer_start_periodic(t, TICK_US);
+    printf("VIDEO start src=%s decoder_bytes=%u\n", src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD",
+           (unsigned)cvbs_decoder_size());
+    return err;
+}
+
+/* ---------------- console ---------------- */
+void video_lcd_command(const char *line)
+{
+    while (*line == ' ') ++line;
+    const char c = *line ? *line++ : 0;
+    lcd_settings_t ls = *lcd_settings();
+    switch (c) {
+    case 'g':
+        if (s_grab_band >= 0) { printf("GRAB_REFUSED busy\n"); break; }
+        /* Allocated on demand: the whole picture with PSRAM, 40-row bands
+         * over several fields without (a still picture is assumed). */
+        if (!s_grab) {
+            s_grab_band_rows = H;
+            s_grab = heap_caps_malloc((size_t)W * H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!s_grab) {
+                s_grab_band_rows = 40u;
+                s_grab = heap_caps_malloc((size_t)W * s_grab_band_rows, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            }
+        }
+        if (!s_grab) { printf("GRAB_REFUSED no_memory\n"); break; }
+        s_grab_ready = false; s_grab_rows_seen = 0; s_grab_band = 0;
+        printf("GRAB_ARMED band_rows=%u\n", s_grab_band_rows);
+        break;
+    case 'r': {
+        const unsigned kib = (unsigned)atoi(line);
+        if (s_cap.active || s_cap.ready || !kib) { printf("RAW_REFUSED busy_or_zero\n"); break; }
+        free(s_cap.buf);
+        s_cap.buf = heap_caps_malloc(kib * 1024u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_cap.buf) s_cap.buf = heap_caps_malloc(kib * 1024u, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_cap.buf) { printf("RAW_REFUSED no_memory kib=%u\n", kib); break; }
+        s_cap.want = kib * 1024u; s_cap.have = 0; s_cap.gaps = 0; s_cap.next = 0;
+        const video_feed_t *f = feed();
+        if (f && f->head) s_cap.next = f->head();
+        s_cap.active = true;
+        printf("RAW_ARMED kib=%u\n", kib);
+        break;
+    }
+    case 's': s_stats_on = !s_stats_on; printf("VSTAT %s\n", s_stats_on ? "on" : "off"); break;
+    case 't': s_pause_until = esp_timer_get_time() + 5000000; vTaskDelay(pdMS_TO_TICKS(20)); (void)lcd_test_pattern();
+        printf("LCD test pattern: white 1-px frame, red TL, green TR, blue BL, white centre (5 s)\n"); break;
+    case 'o': { unsigned x = 0, y = 0; if (sscanf(line, "%u %u", &x, &y) == 2) { ls.x_off = (uint16_t)x; ls.y_off = (uint16_t)y; (void)lcd_apply(&ls); }
+        printf("LCD off=%u,%u\n", lcd_settings()->x_off, lcd_settings()->y_off); break; }
+    case 'm': { unsigned m = 0; if (sscanf(line, "%x", &m) == 1) { ls.madctl = (uint8_t)m; (void)lcd_apply(&ls); }
+        printf("LCD madctl=0x%02x\n", lcd_settings()->madctl); break; }
+    case 'i': ls.invert = !ls.invert; (void)lcd_apply(&ls); printf("LCD invert=%u\n", ls.invert); break;
+    case 'l': s_letterbox = !s_letterbox; s_reconfig = true; printf("LETTERBOX %u\n", s_letterbox); break;
+    case 'd': s_osd = !s_osd; printf("OSD %u\n", s_osd); break;
+    case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
+    case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
+        s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
+    case 'n': s_synth.noise = (uint8_t)atoi(line); printf("SYNTH noise=%u\n", s_synth.noise); break;
+    default:
+        printf("P commands: g grab, r <KiB> raw, s stats, t LCD test, o <x> <y>, m <hex>, i invert, l letterbox, d OSD, "
+               "p <mask>, x <n|l|b>, n <noise>\n");
+    }
+}
+
+static void hex_line(const char *tag, unsigned a, unsigned b, const uint8_t *p, unsigned n)
+{
+    static const char hex[] = "0123456789abcdef";
+    static char out[2 * 512 + 1];
+    for (unsigned i = 0; i < n; ++i) { out[2 * i] = hex[p[i] >> 4]; out[2 * i + 1] = hex[p[i] & 15u]; }
+    out[2 * n] = 0;
+    printf("%s %u %u %s\n", tag, a, b, out);
+}
+
+void video_lcd_console_poll(void)
+{
+    if (s_grab_band >= 0 && s_grab_ready) {
+        const unsigned band = (unsigned)s_grab_band, b0 = band * s_grab_band_rows;
+        if (band == 0) printf("GRAB_BEGIN w=%u h=%u y0=%u letterbox=%u\n", W, s_h, s_y0, s_letterbox);
+        for (unsigned r = 0; r < s_grab_band_rows && b0 + r < s_h; ++r) {
+            hex_line("GRAB_ROW", b0 + r, W, s_grab + r * W, W);
+            if (!(r & 7u)) vTaskDelay(1);
+        }
+        if (b0 + s_grab_band_rows >= s_h) { printf("GRAB_END\n"); s_grab_band = -1; }
+        else { s_grab_rows_seen = 0; s_grab_ready = false; s_grab_band = (int)band + 1; }
+    }
+    if (s_cap.ready) {
+        printf("RAW_BEGIN n=%lu gaps=%lu rate=20000000 src=%s\n", (unsigned long)s_cap.have, (unsigned long)s_cap.gaps,
+               s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD");
+        for (unsigned g = 0; g < s_cap.gaps && g < 16u; ++g) printf("RAW_GAP at=%lu\n", (unsigned long)s_cap.gap_at[g]);
+        for (uint32_t o = 0; o < s_cap.have; o += 512u) {
+            const unsigned n = s_cap.have - o > 512u ? 512u : (unsigned)(s_cap.have - o);
+            hex_line("RAW_DATA", (unsigned)o, n, s_cap.buf + o, n);
+            if (!((o >> 9) & 7u)) vTaskDelay(1);
+        }
+        printf("RAW_END\n");
+        s_cap.ready = false;
+        free(s_cap.buf);
+        s_cap.buf = NULL;
+    }
+}

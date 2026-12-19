@@ -369,7 +369,11 @@ static void card_info(const menu_view_t *v)
 {
     text_box("FIRMWARE", CARD_X, 14, CARD_W, ALIGN_LEFT, FONT_TEXT, MENU_INK_GREY);
     text_box(v->firmware ? v->firmware : "?", CARD_X, 22, CARD_W, ALIGN_LEFT, FONT_TEXT, MENU_INK_WHITE);
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    text_box("LCD PORT", CARD_X, 35, CARD_W, ALIGN_LEFT, FONT_TEXT, MENU_INK_DIM);   /* derivative: no C5VRX branding */
+#else
     text_box("C5VRX-5", CARD_X, 35, CARD_W, ALIGN_LEFT, FONT_TEXT, MENU_INK_DIM);
+#endif
 }
 
 static void card_scan(const menu_view_t *v)
@@ -463,7 +467,11 @@ void menu_ui_render_status(menu_ui_rows_t ui, const menu_status_view_t *v)
     menu_ui_overflow = 0;
     memset(ui, MENU_INK_BLACK, sizeof(menu_ui_rows_t));
     const int x = 12, w = W - 24;
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    text(v->exp_active ? "LCD PORT EXP" : "LCD PORT", x, 1, MENU_INK_WHITE);   /* derivative: no C5VRX branding */
+#else
     text(v->exp_active ? "C5VRX EXP" : "C5VRX", x, 1, MENU_INK_WHITE);
+#endif
     snprintf(buf, sizeof(buf), "%s  %u", v->channel ? v->channel : "", v->freq_mhz);
     text_box(buf, x, 1, w, ALIGN_RIGHT, FONT_TEXT, MENU_INK_GREY);
     rect(x, 9, w, 1, MENU_INK_RULE);

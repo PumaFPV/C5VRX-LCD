@@ -1,24 +1,47 @@
+# C5VRX-LCD port (ESP-SensairShuttle)
+
+**This branch is a derivative, not an official C5VRX release.** It ports
+[C5VRX](https://github.com/Twotoz/C5VRX) by Twotoz and the C5VRX contributors
+to the Espressif **ESP-SensairShuttle v1.0** (ESP32-C5-WROOM-1-N16R8) and shows
+the received analog FPV video on the board's own 1.83" LCD (no composite
+output). It reuses the C5VRX-5 RF front end, gain control, calibration,
+BitScrambler demodulators, menu and console unchanged where possible, from
+upstream `main` at `ba945b0e`; the port adds a board definition, an LCD
+output stage and a portable software composite decoder
+(`components/cvbs_decoder`, host tests in `host/`). Visit the
+[official C5VRX website](https://twotoz.github.io/C5VRX/) for the original
+project and its Discord invite. The software remains `GPL-3.0-only`
+(`LICENSE`); C5VRX branding is not part of that grant (`assets/BRANDING.md`)
+and is not used by this port.
+
+Port documentation: [PORT_NOTES](docs/PORT_NOTES.md) (recon, pad audit, memory,
+design decisions), [PROGRESS](docs/PROGRESS.md).
+
+### Build and flash (SensairShuttle)
+
+ESP-IDF v6.0.2. Remove the shuttle sensor daughterboard first: its connector
+pins carry IQ bits in this port.
+
+```sh
+idf.py -B build-shuttle -DC5VRX_BOARD=sensairshuttle build                     # receiver, PSRAM on
+idf.py -B build-synth -DC5VRX_BOARD=sensairshuttle -DC5VRX_SYNTH=1 build       # test card, no RF
+idf.py -B build-nopsram -DC5VRX_BOARD=sensairshuttle -DC5VRX_PSRAM=0 build     # PSRAM-off variant
+idf.py -B build-shuttle -p /dev/ttyACM0 flash monitor
+```
+
+Console extras (prefix `P`, one line): `Pg` grab the picture
+(`tools/grab_frame.py out.png`), `Pr <KiB>` raw capture
+(`tools/capture_raw.py out.u8 --kib 512`), `Ps` stats, `Pt` LCD test pattern,
+`Po <x> <y>` LCD offsets, `Pm <hex>` MADCTL, `Pl` letterbox, `Pd` OSD.
+
+Host decoder tests: `cmake -S host -B host/build && cmake --build host/build && python3 host/run_tests.py`.
+
+The upstream C5VRX README follows.
+
+---
+
 <div align="center">
-  <img src="assets/C5VRX_logo.gif" alt="C5VRX animated logo" width="760" />
-
-  <p><strong>ESP32-C5 Analog 5.8 GHz FPV Receiver</strong></p>
-  <p>From live 5.8 GHz FPV video to real-time analog CVBS with one Seeed Studio XIAO ESP32-C5 and a passive resistor DAC.</p>
-
-  <p>
-    <a href="https://twotoz.github.io/C5VRX/"><img src="https://img.shields.io/badge/Web%20Flasher-Online-1f6feb?style=flat" alt="Web Flasher" /></a>
-    <a href="https://discord.gg/3YNgJRHmzD"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Join the C5VRX Discord" /></a>
-    <a href="https://www.youtube.com/watch?v=Gp3xmLrn_34"><img src="https://img.shields.io/badge/YouTube-Range%20Test-FF0000?logo=youtube&amp;logoColor=white" alt="YouTube Range Test" /></a>
-    <img src="https://img.shields.io/badge/firmware-C5VRX--5-success" alt="C5VRX-5" />
-    <img src="https://img.shields.io/badge/chip-ESP32--C5-111111" alt="ESP32-C5" />
-    <img src="https://img.shields.io/badge/RF-5.8%20GHz%20(48%20channels)-6f42c1" alt="5.8 GHz" />
-    <img src="https://img.shields.io/badge/output-analog%20CVBS%20PAL%2FNTSC-orange" alt="Analog CVBS" />
-    <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="GPL-3.0-only" />
-  </p>
-
-  <p>
-    <img src="assets/C5VRX-1.jpg" alt="C5VRX receiver module with micro drone" width="49%" />
-    <img src="assets/C5VRX-2.jpg" alt="C5VRX receiver module installed in Fat Shark goggles" width="49%" />
-  </p>
+  <p><strong>ESP32-C5 Analog 5.8 GHz FPV Receiver</strong> (upstream C5VRX)</p>
 </div>
 
 ---

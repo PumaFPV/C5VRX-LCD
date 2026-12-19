@@ -181,8 +181,9 @@ static esp_err_t prepare_tx(void)
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
     };
     for (unsigned k = 0; k < 8u; ++k) cfg.data_gpio_nums[k] = s_dac_gpio[k];
-#ifdef HWX_NO_DAC
-    /* Hardware experiment without the resistor DAC: TX runs on no pads. */
+#if defined(HWX_NO_DAC) || defined(C5VRX_BOARD_SENSAIRSHUTTLE)
+    /* Hardware experiment without the resistor DAC, or the SensairShuttle
+     * LCD port (no composite output): TX runs on no pads. */
     for (unsigned k = 0; k < 8u; ++k) cfg.data_gpio_nums[k] = -1;
 #endif
     if (experimental_clock_d10()) {

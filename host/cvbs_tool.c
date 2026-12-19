@@ -15,6 +15,7 @@
  *             [--pgm PREFIX] [--fields FIRST:LAST] [--stats FILE]
  *             [--lag-every N --lag SAMPLES]   (simulate a stalled consumer) */
 #include "cvbs_decoder.h"
+#include "cvbs_synth.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s in.u8 [options]\n", argv[0]); return 2; }
     const char *in = argv[1];
+    double seconds = 0.5;
     unsigned stride = 1, ring = 16384, chunk = 2048, lag_every = 0, lag = 0;
     cvbs_config_t cfg = {.width = 284, .height = 240, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR};
     host_t h = {0};
@@ -81,11 +83,20 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--stats")) { stats_path = v; ++i; }
         else if (!strcmp(a, "--lag-every")) { lag_every = (unsigned)atoi(v); ++i; }
         else if (!strcmp(a, "--lag")) { lag = (unsigned)atoi(v); ++i; }
+        else if (!strcmp(a, "--seconds")) { seconds = atof(v); ++i; }
         else { fprintf(stderr, "unknown option %s\n", a); return 2; }
     }
     if (ring & (ring - 1u)) { fprintf(stderr, "--ring must be a power of two\n"); return 2; }
-    FILE *f = fopen(in, "rb");
-    if (!f) { perror(in); return 1; }
+    /* "synth:pal" / "synth:ntsc": the on-target generator (cvbs_synth.c), --seconds long */
+    FILE *f = NULL;
+    cvbs_synth_t synth;
+    const bool use_synth = !strncmp(in, "synth:", 6);
+    uint64_t synth_total = (uint64_t)(seconds * 20e6);
+    if (use_synth) cvbs_synth_init(&synth, !strcmp(in + 6, "ntsc"));
+    else {
+        f = fopen(in, "rb");
+        if (!f) { perror(in); return 1; }
+    }
     h.w = cfg.width; h.h = cfg.height;
     h.img = calloc((size_t)h.w * h.h, 1);
     if (stats_path) { h.stats = fopen(stats_path, "w"); if (!h.stats) { perror(stats_path); return 1; } }
@@ -100,7 +111,14 @@ int main(int argc, char **argv)
     uint64_t head = 0;
     unsigned chunks = 0;
     size_t got;
-    while ((got = fread(buf, stride, chunk, f)) > 0) {
+    while (use_synth) {
+        /* The generator writes whole lines straight into the ring. */
+        const uint64_t target = head + chunk;
+        if (head >= synth_total) break;
+        head = cvbs_synth_fill(&synth, ringbuf, ring, (uint8_t)stride, target);
+        cvbs_process(d, head);
+    }
+    while (!use_synth && (got = fread(buf, stride, chunk, f)) > 0) {
         for (size_t i = 0; i < got; ++i)
             memcpy(ringbuf + (size_t)((head + i) & (ring - 1u)) * stride, buf + i * stride, stride);
         head += got;
@@ -116,7 +134,7 @@ int main(int argc, char **argv)
         }
         cvbs_process(d, head);
     }
-    fclose(f);
+    if (f) fclose(f);
     const cvbs_stats_t *s = cvbs_stats(d);
     printf("{\"samples\":%llu,\"reads\":%llu,\"reads_per_sample\":%.3f,\"fields\":%u,\"lines\":%u,"
            "\"found\":%u,\"missed\":%u,\"lost\":%u,\"relocks\":%u,\"lock_at\":%llu,\"std\":%u}\n",

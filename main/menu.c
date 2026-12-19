@@ -93,7 +93,19 @@ static volatile int s_splash = -1;
 static void render_splash(void)
 {
     raster_restore();
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    /* C5VRX-LCD port: no C5VRX logo on a derivative (assets/BRANDING.md);
+     * a plain text start screen instead. */
+    const fpv_channel_t *ch = rf_channel();
+    const menu_status_view_t v = {
+        .title = "C5VRX-LCD PORT", .line1 = "STARTING RECEIVER",
+        .line2 = calibration_dc_needed(NULL, 0) != 0 ? "CALIBRATION RECOMMENDED" : "",
+        .percent = s_splash, .channel = ch->name, .freq_mhz = ch->freq_mhz, .exp_active = experimental_mask() != 0,
+    };
+    menu_ui_render_status(s_raster.ui, &v);
+#else
     menu_ui_render_splash_health(s_raster.ui, s_splash, calibration_dc_needed(NULL, 0) != 0);
+#endif
     sync_dma_c2m(s_raster.ui, sizeof(s_raster.ui));
 }
 
@@ -243,7 +255,7 @@ static bool append_segment(void *ctx, const uint8_t *data, unsigned length)
     return true;
 }
 
-static void free_nodes(void)
+__attribute__((unused)) static void free_nodes(void)
 {
     for (unsigned k = 0; k < s_chunk_count; ++k) { heap_caps_free(s_chunks[k]); s_chunks[k] = NULL; }
     s_chunk_count = s_node_capacity = s_node_count = 0;
@@ -277,7 +289,7 @@ static esp_err_t reserve_chain(video_standard_t standard, bool interlaced, unsig
     return ESP_OK;
 }
 
-static esp_err_t build_chain(video_standard_t standard)
+__attribute__((unused)) static esp_err_t build_chain(video_standard_t standard)
 {
     unsigned required = 0;
     bool interlaced = true;
@@ -306,7 +318,7 @@ static esp_err_t build_chain(video_standard_t standard)
  * black (operator, 2026-10-18). Not in flight: only menu/status entry. */
 #define MENU_RELOCK_GAP_MS 150u
 
-static void entry_start(void)
+__attribute__((unused)) static void entry_start(void)
 {
     s_menu_active = true;
     transport_stop_tx();
@@ -317,6 +329,43 @@ static void entry_start(void)
     rf_hwx_pads_tx(s_splash < 0 && !receiver_paused());
 }
 
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+/* C5VRX-LCD port: the LCD stage (video_lcd.c) draws these rows while the
+ * menu, a status screen or the splash is open. No GDMA chain is built and
+ * live video (TX, decoder) keeps running underneath. */
+const uint8_t *menu_ui_rows(void) { return &s_raster.ui[0][0]; }
+
+bool menu_open(void)
+{
+    if (s_menu_active) return true;
+    menu_raster_init(&s_raster, menu_standard(), true);
+    s_raster_flat = false;
+    s_video_std = menu_standard();
+    menu_render();
+    s_menu_active = true;
+    return true;
+}
+
+void menu_close(void)
+{
+    if (!s_menu_active) return;
+    s_menu_active = false;
+    s_cal_sub = -1;
+    s_exp_sub = -1;
+    s_exp_failed = false;
+    s_dac_step = DAC_STEP_PATTERN;
+    ++s_control_epoch;
+}
+
+void menu_set_standard_mode(std_mode_t mode)
+{
+    s_std_mode = mode;
+    if (!s_menu_active) return;
+    s_video_std = menu_standard();
+    menu_raster_init(&s_raster, s_video_std, true);
+    menu_render();
+}
+#else
 bool menu_open(void)
 {
     if (s_menu_active) return true;
@@ -364,4 +413,4 @@ void menu_set_standard_mode(std_mode_t mode)
     if (build_chain(want) != ESP_OK) ESP_ERROR_CHECK(build_chain(previous));
     transport_start_chain(node(0));
 }
-
+#endif   /* C5VRX_BOARD_SENSAIRSHUTTLE */

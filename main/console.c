@@ -13,6 +13,9 @@
 #include "hal/usb_serial_jtag_ll.h"
 #include "rf.h"
 #include "snapshot.h"
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+#include "video_lcd.h"
+#endif
 
 extern volatile const char *s_boot_stage;
 
@@ -205,6 +208,10 @@ static void help(void)
            "  ! one bench RX sampling-phase slip (T shows phase status),\n"
            "  S + suite key: bench PHY sensitivity lab with the VTX ON (docs/PHY_SENSITIVITY_LAB.md),\n"
            "  ` reboot to USB download (flashing)\n");
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    printf("C5VRX-LCD port: P + line: Pg grab, Pr <KiB> raw capture, Ps stats, Pt LCD test, Po <x> <y> offsets, Pm <hex> MADCTL,\n"
+           "  Pi invert, Pl letterbox, Pd OSD, Pp <mask> fields, Px <n|l|b> filter, Pn <codes> synth noise\n");
+#endif
 }
 
 /* The USB reader runs above every receiver task: the download key and the
@@ -241,7 +248,20 @@ static void console_task(void *arg)
         uint8_t c;
         static int64_t sense_until;   /* S waits 5 s for the suite key */
         static int64_t level_until;   /* l waits 5 s for the OUTPUT digit */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+        /* C5VRX-LCD port: 'P' + one line (video_lcd.c commands). */
+        static char pline[48];
+        static int plen = -1;          /* -1: not collecting */
+#endif
         while (xQueueReceive(s_keys, &c, pdMS_TO_TICKS(100)) == pdTRUE) {
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+            if (plen >= 0) {
+                if (c == '\n' || c == '\r') { pline[plen] = 0; plen = -1; video_lcd_command(pline); }
+                else if (plen < (int)sizeof(pline) - 1) pline[plen++] = (char)c;
+                continue;
+            }
+            if (c == 'P') { plen = 0; continue; }
+#endif
             if (sense_until && esp_timer_get_time() < sense_until && sense_lab_suite_valid((char)c)) {
                 sense_until = 0;
                 sense_lab_request((char)c);
@@ -288,6 +308,12 @@ static void console_task(void *arg)
             default: break;
             }
         }
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+        video_lcd_console_poll();
+#endif
+#ifdef C5VRX_SYNTH
+        continue;   /* synthetic-source build: no receiver behind the console */
+#endif
         diag_poll();
         /* Bank-1 watch: prints only when a layer changes (rf_bank1_check). */
         static int64_t bank1_beat;

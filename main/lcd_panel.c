@@ -1,0 +1,196 @@
+/* C5VRX-LCD port: ST7789P3 panel driver (see lcd_panel.h).
+ * Part of a derivative of C5VRX by Twotoz and the C5VRX contributors.
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * The vendor register values (porch, gate, VCOM, power, gamma, gate position)
+ * are the ones esp-board-manager uses for this module
+ * (esp_boards/esp_sensairshuttle/setup_device.c, Apache-2.0, Espressif). */
+#include "lcd_panel.h"
+#include "board_sensairshuttle.h"
+#include <stdio.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_io_spi.h"
+#include "esp_lcd_panel_io.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define LCD_HOST SPI2_HOST
+#define LCD_MAX_BLOCK 4096u
+#define LCD_QUEUE 6
+
+static esp_lcd_panel_io_handle_t s_io;
+static lcd_settings_t s_set;
+static bool s_ready;
+static volatile uint32_t s_done, s_queued;
+
+static bool IRAM_ATTR on_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
+{
+    (void)io; (void)e; (void)ctx;
+    ++s_done;
+    return false;
+}
+
+typedef struct { uint8_t cmd; uint8_t len; uint16_t delay_ms; uint8_t data[14]; } init_cmd_t;
+static const init_cmd_t k_init[] = {
+    {0x11, 0, 120, {0}},                                        /* sleep out */
+    {0x3A, 1, 0, {0x05}},                                       /* RGB565 */
+    {0xB2, 5, 0, {0x0C, 0x0C, 0x00, 0x33, 0x33}},               /* porch */
+    {0xB7, 1, 0, {0x05}},                                       /* gate control */
+    {0xBB, 1, 0, {0x21}},                                       /* VCOM */
+    {0xC0, 1, 0, {0x2C}},                                       /* LCM control */
+    {0xC2, 1, 0, {0x01}},                                       /* VDV/VRH enable */
+    {0xC3, 1, 0, {0x15}},                                       /* VRH */
+    {0xC6, 1, 0, {0x0F}},                                       /* frame rate 60 Hz */
+    {0xD0, 1, 0, {0xA7}},
+    {0xD0, 2, 0, {0xA4, 0xA1}},                                 /* power control 1 */
+    {0xD6, 1, 0, {0xA1}},
+    {0xE0, 14, 0, {0xF0, 0x05, 0x0E, 0x08, 0x0A, 0x17, 0x39, 0x54, 0x4E, 0x37, 0x12, 0x12, 0x31, 0x37}},
+    {0xE1, 14, 0, {0xF0, 0x10, 0x14, 0x0D, 0x0B, 0x05, 0x39, 0x44, 0x4D, 0x38, 0x14, 0x14, 0x2E, 0x35}},
+    {0xE4, 3, 0, {0x23, 0x00, 0x00}},                           /* gate position */
+};
+
+void lcd_default_settings(lcd_settings_t *s)
+{
+    s->spi_hz = 40000000u;
+    s->madctl = 0x60;     /* MV | MX: landscape; verified with lcd_test_pattern on the board */
+    s->x_off = 0;
+    s->y_off = 0;
+    s->invert = true;
+}
+
+bool lcd_ready(void) { return s_ready; }
+const lcd_settings_t *lcd_settings(void) { return &s_set; }
+uint32_t lcd_blocks_done(void) { return s_done; }
+
+void lcd_power(bool on)
+{
+    gpio_set_level(BOARD_LCD_PWR_GPIO, on ? 0 : 1);
+}
+
+static esp_err_t cmd(uint8_t c, const uint8_t *data, size_t len)
+{
+    return esp_lcd_panel_io_tx_param(s_io, c, data, len);
+}
+
+esp_err_t lcd_apply(const lcd_settings_t *s)
+{
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    const uint32_t hz = s_set.spi_hz;
+    s_set = *s;
+    s_set.spi_hz = hz;
+    esp_err_t err = cmd(0x36, &s_set.madctl, 1);
+    if (err == ESP_OK) err = cmd(s_set.invert ? 0x21 : 0x20, NULL, 0);
+    return err;
+}
+
+esp_err_t lcd_init(const lcd_settings_t *s)
+{
+    s_set = *s;
+    if (!s_io) {
+        const gpio_config_t out = {
+            .pin_bit_mask = (1ull << BOARD_LCD_PWR_GPIO) | (1ull << BOARD_LCD_CS_GPIO),
+            .mode = GPIO_MODE_OUTPUT,
+        };
+        gpio_config(&out);
+        /* Power cycle: the panel has no reset line. */
+        gpio_set_level(BOARD_LCD_CS_GPIO, 1);
+        lcd_power(false);
+        vTaskDelay(pdMS_TO_TICKS(30));
+        lcd_power(true);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        const spi_bus_config_t bus = {
+            .mosi_io_num = BOARD_LCD_MOSI_GPIO,
+            .miso_io_num = -1,
+            .sclk_io_num = BOARD_LCD_SCLK_GPIO,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+            .max_transfer_sz = LCD_MAX_BLOCK,
+        };
+        esp_err_t err = spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO);
+        if (err != ESP_OK) return err;
+        const esp_lcd_panel_io_spi_config_t io = {
+            .cs_gpio_num = -1,            /* CS held low by us: one continuous write per session */
+            .dc_gpio_num = BOARD_LCD_DC_GPIO,
+            .spi_mode = 3,
+            .pclk_hz = s->spi_hz,
+            .trans_queue_depth = LCD_QUEUE,
+            .on_color_trans_done = on_done,
+            .lcd_cmd_bits = 8,
+            .lcd_param_bits = 8,
+        };
+        err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io, &s_io);
+        if (err != ESP_OK) return err;
+        gpio_set_level(BOARD_LCD_CS_GPIO, 0);
+    }
+    esp_err_t err = cmd(0x01, NULL, 0);           /* software reset */
+    vTaskDelay(pdMS_TO_TICKS(150));
+    for (size_t i = 0; err == ESP_OK && i < sizeof(k_init) / sizeof(k_init[0]); ++i) {
+        err = cmd(k_init[i].cmd, k_init[i].len ? k_init[i].data : NULL, k_init[i].len);
+        if (k_init[i].delay_ms) vTaskDelay(pdMS_TO_TICKS(k_init[i].delay_ms));
+    }
+    if (err == ESP_OK) err = lcd_apply(s);
+    if (err == ESP_OK) err = lcd_fill(0, 0, BOARD_LCD_W, BOARD_LCD_H, 0x0000);
+    if (err == ESP_OK) err = cmd(0x29, NULL, 0);  /* display on */
+    s_ready = err == ESP_OK;
+    printf("LCD init %s spi_hz=%lu madctl=0x%02x off=%u,%u invert=%u\n", err == ESP_OK ? "ok" : esp_err_to_name(err),
+           (unsigned long)s_set.spi_hz, s_set.madctl, s_set.x_off, s_set.y_off, s_set.invert);
+    return err;
+}
+
+esp_err_t lcd_window(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
+{
+    if (!s_io || !w || !h) return ESP_ERR_INVALID_STATE;
+    const uint16_t xa = x0 + s_set.x_off, xb = xa + w - 1u, ya = y0 + s_set.y_off, yb = ya + h - 1u;
+    const uint8_t ca[4] = {xa >> 8, xa & 255u, xb >> 8, xb & 255u};
+    const uint8_t ra[4] = {ya >> 8, ya & 255u, yb >> 8, yb & 255u};
+    esp_err_t err = cmd(0x2A, ca, 4);
+    if (err == ESP_OK) err = cmd(0x2B, ra, 4);
+    if (err == ESP_OK) err = esp_lcd_panel_io_tx_color(s_io, 0x2C, NULL, 0);
+    /* esp_lcd queues a zero-length data transaction behind the command and
+     * fires the done callback for it: count it so lcd_queue's tickets match. */
+    if (err == ESP_OK) ++s_queued;
+    return err;
+}
+
+uint32_t lcd_queue(const void *buf, uint32_t bytes)
+{
+    if (!s_io || bytes > LCD_MAX_BLOCK) return 0;
+    if (esp_lcd_panel_io_tx_color(s_io, -1, buf, bytes) != ESP_OK) return 0;
+    return ++s_queued;
+}
+
+esp_err_t lcd_fill(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rgb565)
+{
+    static DMA_ATTR uint16_t line[BOARD_LCD_W];
+    const uint16_t be = (uint16_t)((rgb565 >> 8) | (rgb565 << 8));
+    esp_err_t err = lcd_window(x0, y0, w, h);
+    if (err != ESP_OK) return err;
+    /* lcd_window drained the queue, so the static line is free to rewrite. */
+    for (unsigned i = 0; i < w; ++i) line[i] = be;
+    uint32_t last = 0;
+    for (unsigned r = 0; r < h; ++r) {
+        last = lcd_queue(line, (uint32_t)w * 2u);
+        if (!last) return ESP_FAIL;
+    }
+    while ((int32_t)(s_done - last) < 0) vTaskDelay(1);
+    return ESP_OK;
+}
+
+esp_err_t lcd_test_pattern(void)
+{
+    const uint16_t W = BOARD_LCD_W, H = BOARD_LCD_H;
+    esp_err_t err = lcd_fill(0, 0, W, H, 0x4208);           /* dark grey */
+    if (err == ESP_OK) err = lcd_fill(0, 0, W, 1, 0xffff);  /* 1-pixel white frame */
+    if (err == ESP_OK) err = lcd_fill(0, H - 1, W, 1, 0xffff);
+    if (err == ESP_OK) err = lcd_fill(0, 0, 1, H, 0xffff);
+    if (err == ESP_OK) err = lcd_fill(W - 1, 0, 1, H, 0xffff);
+    if (err == ESP_OK) err = lcd_fill(2, 2, 20, 20, 0xf800);         /* red: top left */
+    if (err == ESP_OK) err = lcd_fill(W - 22, 2, 20, 20, 0x07e0);    /* green: top right */
+    if (err == ESP_OK) err = lcd_fill(2, H - 22, 20, 20, 0x001f);    /* blue: bottom left */
+    if (err == ESP_OK) err = lcd_fill(W / 2 - 10, H / 2 - 10, 20, 20, 0xffff);
+    return err;
+}

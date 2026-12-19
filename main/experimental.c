@@ -10,7 +10,11 @@ static experimental_blob_t s_exp = {.version = EXP_VERSION};
 static volatile bool s_save_pending;
 static uint32_t s_failed, s_revision;
 static bool s_clock_d10;
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+bool experimental_clock_d10(void) { (void)s_clock_d10; return false; }   /* LCD port: no DAC, no clock pin */
+#else
 bool experimental_clock_d10(void) { return s_clock_d10; }
+#endif
 uint32_t experimental_revision(void) { return s_revision; }
 
 uint8_t experimental_get(unsigned item) { return item < EXP_ITEMS ? s_exp.value[item] : 0; }

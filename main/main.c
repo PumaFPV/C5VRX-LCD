@@ -9,6 +9,20 @@
 #include "esp_timer.h"
 #include "rf.h"
 #include "phy.h"
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+#include "driver/gpio.h"
+#include "board_sensairshuttle.h"
+#include "video_lcd.h"
+
+/* C5VRX-LCD port: board pins that must be safe before anything else runs. */
+static void board_early_init(void)
+{
+    /* Speaker amplifier off: GPIO7/8 (its PDM inputs) carry IQ bits. */
+    const gpio_config_t amp = {.pin_bit_mask = 1ull << BOARD_AMP_EN_GPIO, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&amp);
+    gpio_set_level(BOARD_AMP_EN_GPIO, 0);
+}
+#endif
 
 volatile const char *s_boot_stage = "start";
 static int64_t s_boot_radio_ms = -1, s_boot_ready_ms = -1;
@@ -50,6 +64,16 @@ void app_main(void)
      * reachable whatever a later boot step does. */
     console_start();
     firmware_print();   /* first log line names the exact build */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    board_early_init();
+    printf("BOARD %s (C5VRX-LCD port, not an official C5VRX release)\n", BOARD_NAME);
+#ifdef C5VRX_SYNTH
+    /* Synthetic-source build: decoder + LCD only, no RF (brief M4). */
+    if (video_lcd_start(VIDEO_SRC_SYNTH) != ESP_OK) printf("VIDEO synthetic start failed\n");
+    s_boot_stage = "synth";
+    return;
+#endif
+#endif
     if(!control_prepare()) {
         s_boot_stage="control_memory";
         printf("CONTROL stack reservation failed; USB status/download remain available\n");
@@ -98,6 +122,11 @@ void app_main(void)
         printf("TRANSPORT boot failed: live OFF; USB status/download remain available\n");
         return;
     }
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    /* The LCD stage shows the splash/menu UI rows; live video arrives on it
+     * once the demod feed runs. */
+    if (video_lcd_start(VIDEO_SRC_DEMOD) != ESP_OK) printf("VIDEO LCD start failed; receiver continues\n");
+#endif
     s_boot_stage = "splash";
     const int64_t splash_t0 = esp_timer_get_time();
     const uint32_t splash_holds = s_gain.holds;

@@ -1,13 +1,26 @@
-idf_component_register(
-    SRCS
+set(C5VRX_SRCS
         "main.c" "rf.c" "phy.c" "arc_phy.c" "transport.c" "gain.c" "agc.c" "receiver.c"
         "control.c" "calibration.c" "calibration_sphase.c" "calibration_filter.c" "calibration_dc.c"
         "calibration_bench.c" "menu.c" "menu_ui.c" "menu_raster.c" "analog_video_detect.c"
-        "experimental.c" "experimental_phy.c" "settings.c" "console.c" "profile.c" "diag.c" "flightlog.c" "sense_lab.c"
-    INCLUDE_DIRS "."
-    REQUIRES esp_wifi esp_phy nvs_flash esp_event esp_netif esp_driver_parlio
+        "experimental.c" "experimental_phy.c" "settings.c" "console.c" "profile.c" "diag.c" "flightlog.c" "sense_lab.c")
+set(C5VRX_REQUIRES esp_wifi esp_phy nvs_flash esp_event esp_netif esp_driver_parlio
              esp_driver_gpio esp_driver_bitscrambler esp_driver_usb_serial_jtag
-             esp_driver_tsens esp_timer esp_mm hal heap esp_hw_support esp_app_format esp_partition)
+             esp_driver_tsens esp_timer esp_mm hal heap esp_hw_support esp_app_format esp_partition
+             # C5VRX-LCD port; required unconditionally: board variables are not visible
+             # while ESP-IDF expands component requirements.
+             esp_lcd esp_driver_spi cvbs_decoder)
+# C5VRX-LCD port (docs/PORT_NOTES.md): ESP-SensairShuttle with its LCD.
+if(C5VRX_BOARD STREQUAL "sensairshuttle")
+    list(APPEND C5VRX_SRCS "lcd_panel.c" "video_lcd.c")
+endif()
+idf_component_register(SRCS ${C5VRX_SRCS} INCLUDE_DIRS "." REQUIRES ${C5VRX_REQUIRES})
+if(C5VRX_BOARD STREQUAL "sensairshuttle")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C5VRX_BOARD_SENSAIRSHUTTLE=1)
+    if(C5VRX_SYNTH)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE C5VRX_SYNTH=1)
+    endif()
+    set_source_files_properties(video_lcd.c PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 target_bitscrambler_add_src("p64.bsasm")
 target_bitscrambler_add_src("u85q.bsasm")
