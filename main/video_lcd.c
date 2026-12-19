@@ -407,11 +407,12 @@ static void video_task(void *arg)
     (void)arg;
     int64_t run_since = esp_timer_get_time();
     for (;;) {
-        /* Never hog the CPU: when the task has not blocked for 20 ms (a
-         * source faster than the decoder, e.g. the synthetic one), sleep one
-         * tick so lower-priority tasks and IDLE run. Counted as yields. */
+        /* Never hog the CPU: at priority 4 the receiver's control and gain
+         * tasks only run when this task blocks. When it has not blocked for
+         * 3 ms (a source or a search faster than the decoder), sleep one tick
+         * so they and IDLE get >= 25%. Counted as yields. */
         int64_t now = esp_timer_get_time();
-        if (now - run_since > 20000) {
+        if (now - run_since > 3000) {
             ++s_st.yields;
             vTaskDelay(1);
             run_since = esp_timer_get_time();
