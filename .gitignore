@@ -34,3 +34,7 @@ research/data/board_*
 # Low-C/N research keeps its compressed trace and reproducible assembly.
 research/data/p64_lowcn*/trials.jsonl
 research/data/p64_lowcn*/*.bs
+
+# C5VRX-LCD port host build
+host/build/
+host/__pycache__/

@@ -1,0 +1,105 @@
+/* C5VRX-LCD port: portable software composite (CVBS) decoder.
+ *
+ * Part of a derivative of C5VRX by Twotoz and the C5VRX contributors
+ * (https://github.com/Twotoz/C5VRX). This file is new work for the port and
+ * has no ESP-IDF dependency: it builds on the ESP32-C5 and on a Linux host,
+ * and is meant to be reused on another SoC that receives the same 6-bit,
+ * 20 MS/s stream. SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Input: demodulated composite samples (0..63, any 8-bit range works) at
+ * 20 MS/s, in a power-of-two ring the producer fills. Samples sit `stride`
+ * bytes apart (2 for the BitScrambler's [D,D] output, 1 for a packed stream).
+ * The decoder never paces the producer: cvbs_process() is called with the
+ * absolute index of the next sample the producer will write, and decodes as
+ * much as it can. If the producer laps it, the lost lines are skipped and the
+ * line flywheel coasts over them.
+ *
+ * Output: one 8-bit grayscale row per displayed line through a callback, plus
+ * a field callback with quality statistics.
+ *
+ * Cost: once locked, the decoder reads only the sync search window, a few
+ * sync-tip/back-porch samples and the active samples it resamples (about one
+ * read per input sample, see cvbs_stats_t.reads). Acquisition scans every
+ * other sample until a line is found. */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CVBS_SAMPLE_RATE_HZ 20000000u
+#define CVBS_MAX_WIDTH 320u
+
+typedef enum { CVBS_STD_AUTO = 0, CVBS_STD_PAL, CVBS_STD_NTSC } cvbs_standard_t;
+typedef enum { CVBS_FILTER_NEAREST = 0, CVBS_FILTER_LINEAR, CVBS_FILTER_BOX } cvbs_filter_t;
+typedef enum { CVBS_UNLOCKED = 0, CVBS_LOCKING, CVBS_LOCKED } cvbs_lock_t;
+
+typedef struct {
+    uint16_t width;          /* output pixels per row (<= CVBS_MAX_WIDTH), e.g. 284 */
+    uint16_t height;         /* output rows the field maps onto, e.g. 240 (213 for 4:3) */
+    cvbs_standard_t standard;
+    cvbs_filter_t filter;
+    /* Horizontal crop of the active line, in 1/1000 of the nominal active
+     * width (0 = none). Trims overscan and edge blanking. */
+    uint16_t hcrop_permille;
+} cvbs_config_t;
+
+/* Per-field quality, also kept as running totals in cvbs_stats_t. */
+typedef struct {
+    uint32_t field;          /* field counter since reset */
+    uint8_t parity;          /* 0 = first (odd) field, 1 = second */
+    uint8_t standard;        /* cvbs_standard_t detected */
+    uint8_t lock;            /* cvbs_lock_t at the end of the field */
+    uint8_t vlocked;         /* field start came from a detected V-sync */
+    uint16_t lines;          /* lines counted in this field */
+    uint16_t syncs_found;    /* H-sync edges found in their window */
+    uint16_t syncs_missed;   /* lines that coasted */
+    uint16_t lines_lost;     /* lines skipped because the producer lapped us */
+    uint16_t rows_out;       /* rows delivered */
+    uint8_t tip, blank;      /* tracked levels (input codes, rounded) */
+    int16_t jitter_q8;       /* mean |phase error| of found syncs, 1/256 sample */
+    uint32_t period_q16;     /* line period, samples x 65536 */
+} cvbs_field_info_t;
+
+typedef struct {
+    uint64_t samples;        /* input samples consumed (skipped included) */
+    uint64_t reads;          /* samples actually read */
+    uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
+    uint64_t lock_at;        /* absolute sample index of the first LOCKED line (0: never) */
+} cvbs_stats_t;
+
+/* Row callback: row 0..height-1, `pixels` holds width gray levels 0..255. */
+typedef void (*cvbs_row_cb)(void *ctx, uint16_t row, const uint8_t *pixels, uint16_t width);
+typedef void (*cvbs_field_cb)(void *ctx, const cvbs_field_info_t *info);
+
+typedef struct cvbs_decoder cvbs_decoder_t;
+
+/* Size of the decoder state, for static allocation by the caller. */
+size_t cvbs_decoder_size(void);
+/* Initialise state in caller-provided memory (cvbs_decoder_size() bytes,
+ * aligned to 8). Returns the handle (== mem) or NULL on bad config. */
+cvbs_decoder_t *cvbs_init(void *mem, const cvbs_config_t *cfg);
+void cvbs_set_callbacks(cvbs_decoder_t *d, cvbs_row_cb row, cvbs_field_cb field, void *ctx);
+/* Attach the ring. ring_samples must be a power of two; byte offset of sample
+ * n is (n & (ring_samples - 1)) * stride. `start` is the absolute index of
+ * the oldest valid sample. Resets the lock. */
+void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, uint8_t stride, uint64_t start);
+/* Decode up to (not including) absolute sample `head`. Returns rows emitted. */
+unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head);
+/* Change the output geometry/filter without losing lock. */
+void cvbs_reconfigure(cvbs_decoder_t *d, const cvbs_config_t *cfg);
+void cvbs_reset_lock(cvbs_decoder_t *d);
+
+const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
+cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d);
+cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d);
+/* Absolute sample index up to which the decoder no longer needs samples:
+ * the producer may overwrite anything older. */
+uint64_t cvbs_consumed(const cvbs_decoder_t *d);
+
+#ifdef __cplusplus
+}
+#endif

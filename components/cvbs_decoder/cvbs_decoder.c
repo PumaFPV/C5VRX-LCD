@@ -1,0 +1,657 @@
+/* C5VRX-LCD port: portable software composite decoder (see cvbs_decoder.h).
+ * Part of a derivative of C5VRX by Twotoz and the C5VRX contributors
+ * (https://github.com/Twotoz/C5VRX). New work for the port.
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Structure
+ * ---------
+ * UNLOCKED: estimate sync-tip/blanking levels from a histogram, scan every
+ *   other sample for low runs of H-sync width, and accept three H edges one
+ *   line apart. This is the only stage that touches (half of) all samples.
+ * LOCKING / LOCKED: a line flywheel. For each predicted line start P, search
+ *   the falling sync edge only within +/-W samples (step-correlation score,
+ *   sub-sample refinement), then correct phase and period (PI loop). A line
+ *   without a valid edge coasts on the predicted period. Every line start in
+ *   the vertical interval is also a falling edge on the H grid (equalising
+ *   and broad pulses start there too), so the loop keeps running through it.
+ * Vertical: two probes per line, a quarter line into each half, detect broad
+ *   pulses; the first broad half-line sets the field start and the parity.
+ *   A missing V-sync coasts on the expected field length.
+ * Output: active lines map onto the configured rows; active samples are
+ *   resampled (nearest / linear / box) with a back-porch black clamp and a
+ *   gain from the sync depth (white = blank + 7/3 x sync depth). */
+#include "cvbs_decoder.h"
+#include <string.h>
+#ifdef CVBS_DEBUG
+#include <stdio.h>
+#endif
+
+/* ---- timing, in samples at 20 MS/s ---- */
+typedef struct {
+    uint32_t period_q8;      /* nominal line period */
+    uint16_t lines_f[2];     /* lines from this field's V reference to the next field's */
+    uint16_t first_k[2];     /* first active line, counted from the V reference line (k = 0) */
+    uint16_t active_lines;   /* active lines per field */
+    uint16_t active_start;   /* first active sample after the sync edge */
+    uint16_t active_width;   /* nominal active samples */
+} std_timing_t;
+
+static const std_timing_t k_pal  = {1280u << 8, {312u, 313u}, {22u, 23u}, 288u, 210u, 1040u};
+static const std_timing_t k_ntsc = {(1271u << 8) + 28u, {262u, 263u}, {18u, 19u}, 240u, 188u, 1053u};
+
+#define HSYNC_MIN 66u            /* acquisition: H pulse 4.7 us = 94 samples */
+#define HSYNC_MAX 124u
+#define STEP_H 6                 /* half-width of the step-correlation kernel */
+#define W_LOCKING 48
+#define W_LOCKED 16
+#define TIP_OFF 20u              /* sync-tip probe: 1.0 .. 3.8 us */
+#define TIP_STEP 8u
+#define TIP_N 8u
+#define PORCH_OFF 160u           /* back porch 8.0 .. 8.8 us, after PAL/NTSC burst */
+#define PORCH_N 16u
+#define BROAD_OFF 300u           /* broad-pulse probe 15 us into a half line */
+#define BROAD_N 12u              /* 2/3 majority of 12 samples, 4 apart */
+#define BROAD_STEP 4u
+#define LAP_MARGIN 1024u
+#define ACQ_EDGES 12u         /* keep this far from the producer's write point */
+#define MAX_SEARCH (2 * W_LOCKING + 2 * STEP_H + 4)
+
+struct cvbs_decoder {
+    cvbs_config_t cfg;
+    const std_timing_t *t;
+    cvbs_standard_t std;
+    cvbs_row_cb row_cb; cvbs_field_cb field_cb; void *ctx;
+
+    const uint8_t *ring; uint32_t mask; uint8_t stride;
+
+    cvbs_lock_t lock;
+    /* acquisition */
+    uint64_t scan;               /* next sample to scan */
+    bool have_levels;
+    uint32_t acq_lines;          /* scan progress since the last histogram, in samples */
+    uint64_t run_start; uint32_t run_len; bool in_run;
+    uint64_t edges[ACQ_EDGES]; unsigned n_edges;
+    uint32_t run_gap; uint16_t acq_prev;
+
+    /* flywheel */
+    uint64_t p_q8;               /* predicted start (sync edge) of the line being processed */
+    int64_t period_q8;
+    int w;                       /* search half-width */
+    unsigned good, consec_miss, outliers;
+
+    /* levels, Q8 input codes */
+    int32_t tip_q8, blank_q8;
+
+    /* vertical */
+    bool vlocked; unsigned vcoast, voff_streak; int32_t voff_last;
+    uint8_t parity;
+    int32_t k;                   /* line index in the field, from the V reference (-1: unknown) */
+    uint8_t prev_b1, prev_b2, pp_b2;
+    uint32_t last_field_len;
+    uint16_t next_row;
+
+    /* per-field accumulators */
+    cvbs_field_info_t fi;
+    uint32_t jit_sum; uint32_t jit_n;
+
+    cvbs_stats_t st;
+    uint8_t row[CVBS_MAX_WIDTH];
+    uint32_t step_q16, crop_q16;
+    uint16_t box_n;
+};
+
+size_t cvbs_decoder_size(void) { return sizeof(struct cvbs_decoder); }
+
+static inline uint8_t rd(const cvbs_decoder_t *d, uint64_t n)
+{
+    return d->ring[(uint32_t)(n & d->mask) * d->stride];
+}
+
+static void set_standard(cvbs_decoder_t *d, cvbs_standard_t s)
+{
+    d->std = s;
+    d->t = s == CVBS_STD_NTSC ? &k_ntsc : &k_pal;
+    const uint32_t crop = (uint32_t)d->t->active_width * d->cfg.hcrop_permille / 1000u;
+    const uint32_t width = d->t->active_width - crop;
+    d->crop_q16 = (crop / 2u) << 16;
+    d->step_q16 = (uint32_t)(((uint64_t)width << 16) / d->cfg.width);
+    d->box_n = (uint16_t)(d->step_q16 >> 16);
+    if (d->box_n < 1u) d->box_n = 1u;
+}
+
+void cvbs_reconfigure(cvbs_decoder_t *d, const cvbs_config_t *cfg)
+{
+    d->cfg = *cfg;
+    if (d->cfg.width > CVBS_MAX_WIDTH) d->cfg.width = CVBS_MAX_WIDTH;
+    if (d->cfg.width == 0u) d->cfg.width = 1u;
+    if (d->cfg.height == 0u) d->cfg.height = 1u;
+    if (d->cfg.hcrop_permille > 500u) d->cfg.hcrop_permille = 500u;
+    set_standard(d, cfg->standard == CVBS_STD_NTSC ? CVBS_STD_NTSC :
+                    cfg->standard == CVBS_STD_PAL ? CVBS_STD_PAL : d->std ? d->std : CVBS_STD_PAL);
+}
+
+static void begin_field(cvbs_decoder_t *d)
+{
+    const uint32_t n = d->fi.field;
+    memset(&d->fi, 0, sizeof(d->fi));
+    d->fi.field = n;
+    d->jit_sum = d->jit_n = 0;
+    d->next_row = 0;
+}
+
+static void end_field(cvbs_decoder_t *d)
+{
+    d->fi.parity = d->parity;
+    d->fi.standard = (uint8_t)d->std;
+    d->fi.lock = (uint8_t)d->lock;
+    d->fi.vlocked = d->vlocked;
+    d->fi.tip = (uint8_t)((d->tip_q8 + 128) >> 8);
+    d->fi.blank = (uint8_t)((d->blank_q8 + 128) >> 8);
+    d->fi.jitter_q8 = (int16_t)(d->jit_n ? d->jit_sum / d->jit_n : 0);
+    d->fi.period_q16 = (uint32_t)(d->period_q8 << 8);
+    ++d->st.fields;
+    if (d->field_cb) d->field_cb(d->ctx, &d->fi);
+    ++d->fi.field;
+    begin_field(d);
+}
+
+void cvbs_reset_lock(cvbs_decoder_t *d)
+{
+    d->lock = CVBS_UNLOCKED;
+    d->have_levels = false;
+    d->acq_lines = 0;
+    d->in_run = false;
+    d->n_edges = 0;
+    d->vlocked = false;
+    d->vcoast = 0;
+    d->k = -1;
+    d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
+    d->good = d->consec_miss = d->outliers = 0;
+    d->period_q8 = d->t->period_q8;
+}
+
+cvbs_decoder_t *cvbs_init(void *mem, const cvbs_config_t *cfg)
+{
+    if (!mem || !cfg) return NULL;
+    cvbs_decoder_t *d = mem;
+    memset(d, 0, sizeof(*d));
+    d->std = CVBS_STD_PAL;
+    cvbs_reconfigure(d, cfg);
+    cvbs_reset_lock(d);
+    begin_field(d);
+    return d;
+}
+
+void cvbs_set_callbacks(cvbs_decoder_t *d, cvbs_row_cb row, cvbs_field_cb field, void *ctx)
+{
+    d->row_cb = row; d->field_cb = field; d->ctx = ctx;
+}
+
+void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, uint8_t stride, uint64_t start)
+{
+    d->ring = ring;
+    d->mask = ring_samples - 1u;
+    d->stride = stride ? stride : 1u;
+    d->scan = start;
+    d->p_q8 = start << 8;
+    cvbs_reset_lock(d);
+}
+
+const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d) { return &d->st; }
+cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d) { return d->lock; }
+cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d) { return d->std; }
+uint64_t cvbs_consumed(const cvbs_decoder_t *d)
+{
+    if (d->lock == CVBS_UNLOCKED) return d->scan;
+    const uint64_t p = d->p_q8 >> 8;
+    return p > (uint64_t)MAX_SEARCH ? p - MAX_SEARCH : 0u;
+}
+
+/* ---------------- acquisition ---------------- */
+
+/* Levels from a histogram of 2 lines (every other sample): tip = 2nd
+ * percentile, middle = median. Returns false when no sync level stands out. */
+static bool measure_levels(cvbs_decoder_t *d, uint64_t from)
+{
+    uint16_t hist[256];
+    memset(hist, 0, sizeof(hist));
+    const unsigned n = 1280u;
+    for (unsigned i = 0; i < n; ++i) ++hist[rd(d, from + 2u * i)];
+    d->st.reads += n;
+    unsigned acc = 0, p2 = 0, p50 = 0;
+    bool have2 = false;
+    for (unsigned v = 0; v < 256u; ++v) {
+        acc += hist[v];
+        if (!have2 && acc * 50u >= n) { p2 = v; have2 = true; }
+        if (acc * 2u >= n) { p50 = v; break; }
+    }
+    if (p50 < p2 + 4u) return false;
+    d->tip_q8 = (int32_t)(p2 << 8);
+    /* Blanking is unknown here; the median sits above it on most pictures,
+     * so start between tip and median and let the porch probes correct it. */
+    d->blank_q8 = (int32_t)(((p2 + p50) / 2u + (p50 - p2) / 4u) << 8);
+    return true;
+}
+
+static void start_lock(cvbs_decoder_t *d, uint64_t last_edge, int64_t period_q8)
+{
+    if (d->cfg.standard == CVBS_STD_AUTO)
+        set_standard(d, period_q8 < (int64_t)((1275u << 8) + 128u) ? CVBS_STD_NTSC : CVBS_STD_PAL);
+    d->period_q8 = period_q8;
+    d->p_q8 = (last_edge << 8) + (uint64_t)period_q8;
+    d->lock = CVBS_LOCKING;
+    d->w = W_LOCKING;
+    d->good = d->consec_miss = d->outliers = 0;
+    d->k = -1;
+    d->vlocked = false;
+    d->prev_b1 = d->prev_b2 = 0;
+}
+
+/* Accept edge e if the history holds edges one and two lines before it with
+ * matching gaps (spurious noise runs in between are ignored). */
+static bool chain_edge(cvbs_decoder_t *d, uint64_t e, int64_t *period_q8)
+{
+    for (unsigned i = 0; i < d->n_edges; ++i) {
+        const uint64_t g1 = e - d->edges[i];
+        if (g1 < 1255u || g1 > 1295u) continue;
+        for (unsigned j = 0; j < d->n_edges; ++j) {
+            const uint64_t g2 = d->edges[i] - d->edges[j];
+            if (d->edges[j] >= d->edges[i] || g2 < 1255u || g2 > 1295u) continue;
+            const int64_t diff = (int64_t)g1 - (int64_t)g2;
+            if (diff <= 8 && diff >= -8) { *period_q8 = (int64_t)(g1 + g2) << 7; return true; }
+        }
+    }
+    if (d->n_edges == ACQ_EDGES) {
+        memmove(d->edges, d->edges + 1, (ACQ_EDGES - 1u) * sizeof(d->edges[0]));
+        --d->n_edges;
+    }
+    d->edges[d->n_edges++] = e;
+    return false;
+}
+
+/* Scan [d->scan, head) in sample pairs. The slicer sees the average of the
+ * last two pairs (four samples) and a low run tolerates a two-pair gap, so
+ * noise does not split the sync pulses. */
+static void acquire(cvbs_decoder_t *d, uint64_t head)
+{
+    if (!d->have_levels) {
+        if (head < d->scan + 2600u) return;
+        d->have_levels = measure_levels(d, d->scan);
+        d->acq_lines = 0;
+        d->in_run = false;
+        d->n_edges = 0;
+        d->acq_prev = 0xffffu;
+        if (!d->have_levels) { d->scan += 2560u; d->st.samples += 2560u; return; }
+    }
+    const int32_t th4 = (d->tip_q8 + d->blank_q8) >> 7;   /* threshold x 4 */
+    uint64_t s = d->scan;
+    while (s + 2u <= head) {
+        const unsigned pair = (unsigned)rd(d, s) + rd(d, s + 1u);
+        d->st.reads += 2u;
+        const unsigned prev = d->acq_prev == 0xffffu ? pair : d->acq_prev;
+        d->acq_prev = (uint16_t)pair;
+        const bool low = (int32_t)(pair + prev) < th4;
+        if (low) {
+            if (!d->in_run) { d->in_run = true; d->run_start = s - 1u; d->run_len = 0; }
+            d->run_len = (uint32_t)(s + 1u - d->run_start);
+            d->run_gap = 0;
+        } else if (d->in_run && ++d->run_gap > 2u) {
+            d->in_run = false;
+            if (d->run_len >= HSYNC_MIN && d->run_len <= HSYNC_MAX) {
+                int64_t period_q8;
+                if (chain_edge(d, d->run_start, &period_q8)) {
+                    d->st.samples += s + 2u - d->scan;
+                    d->scan = s + 2u;
+                    start_lock(d, d->run_start, period_q8);
+                    return;
+                }
+            }
+        }
+        s += 2u;
+        /* Re-measure the levels every ~20 lines without a lock. */
+        if (++d->acq_lines >= 20u * 640u) {
+            d->st.samples += s - d->scan;
+            d->scan = s;
+            d->have_levels = false;
+            return;
+        }
+    }
+    d->st.samples += s - d->scan;
+    d->scan = s;
+}
+
+/* ---------------- locked line processing ---------------- */
+
+/* Find the falling sync edge in [c - w, c + w] (c = integer prediction).
+ * Returns the edge position in Q8 relative to c, or INT32_MIN if none. */
+static int32_t find_edge(cvbs_decoder_t *d, uint64_t c, int w)
+{
+    uint8_t buf[MAX_SEARCH];
+    const int n = 2 * w + 2 * STEP_H + 1;
+    const uint64_t base = c - (uint64_t)(w + STEP_H);
+    for (int i = 0; i < n; ++i) buf[i] = rd(d, base + (uint64_t)i);
+    d->st.reads += (uint64_t)n;
+    /* S(t) = pre(t) - post(t), pre = sum(x[t-h..t-1]), post = sum(x[t..t+h-1]).
+     * Only a step from above the slicer down to the sync level counts: the
+     * end of bright video into the front porch is a larger step, but it
+     * lands on blanking, not on the tip. */
+    const int32_t th_h = ((d->tip_q8 + d->blank_q8) >> 1) * STEP_H >> 8;
+    int32_t pre = 0, post = 0;
+    for (int i = 0; i < STEP_H; ++i) { pre += buf[i]; post += buf[STEP_H + i]; }
+    int32_t best = INT32_MIN, prev = 0, next = 0, last = INT32_MIN;
+    int bt = -1;
+    for (int t = STEP_H; t <= n - STEP_H; ++t) {
+        if (t > STEP_H) {
+            pre += buf[t - 1] - buf[t - 1 - STEP_H];
+            post += buf[t - 1 + STEP_H] - buf[t - 1];
+        }
+        const int32_t sc = (post < th_h && pre > th_h) ? pre - post : INT32_MIN;
+        if (t == bt + 1) next = sc == INT32_MIN ? (pre - post) : sc;
+        if (sc != INT32_MIN && sc > best) {
+            best = sc; bt = t;
+            prev = last == INT32_MIN ? sc : last;
+        }
+        last = pre - post;
+    }
+    if (bt < 0) return INT32_MIN;
+    if (bt == n - STEP_H) next = best;      /* peak at the window edge */
+    /* A real edge steps by the whole sync depth over the kernel. */
+    const int32_t depth = (d->blank_q8 - d->tip_q8) >> 8;
+    if (depth < 3 || best * 2 < depth * STEP_H) return INT32_MIN;
+    /* Sub-sample: parabola through S(bt-1), S(bt), S(bt+1). */
+    int32_t frac_q8 = 0;
+    const int32_t den = prev - 2 * best + next;
+    if (den < 0) {
+        frac_q8 = (int32_t)(((int64_t)(prev - next) * 128) / den);
+        if (frac_q8 > 128) frac_q8 = 128;
+        if (frac_q8 < -128) frac_q8 = -128;
+        frac_q8 = -frac_q8;
+    }
+    /* Edge at buffer index bt (first low sample) minus half a sample. */
+    return (int32_t)(((bt - STEP_H - w) << 8) + frac_q8 - 128);
+}
+
+static int avg_n(cvbs_decoder_t *d, uint64_t at, unsigned n, unsigned step)
+{
+    unsigned sum = 0;
+    for (unsigned i = 0; i < n; ++i) sum += rd(d, at + (uint64_t)i * step);
+    d->st.reads += n;
+    return (int)((sum << 8) / n);            /* Q8 */
+}
+
+/* True when most of BROAD_N samples sit below the slicer (clicks cannot flip it). */
+static uint8_t broad_probe(cvbs_decoder_t *d, uint64_t at, int32_t th_q8)
+{
+    const int th = (th_q8 + 255) >> 8;
+    unsigned low = 0;
+    for (unsigned i = 0; i < BROAD_N; ++i) low += rd(d, at + (uint64_t)i * BROAD_STEP) < th;
+    d->st.reads += BROAD_N;
+    return low * 3u >= BROAD_N * 2u;
+}
+
+static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
+{
+    const uint64_t base = start_q8 >> 8;
+    uint32_t x = (uint32_t)((start_q8 & 255u) << 8) + ((uint32_t)d->t->active_start << 16) + d->crop_q16;
+    const uint32_t step = d->step_q16;
+    const int32_t blank = d->blank_q8;
+    int32_t span = (d->blank_q8 - d->tip_q8) * 7 / 3;      /* white - blank, Q8 */
+    if (span < (4 << 8)) span = 4 << 8;
+    const int32_t gain_q16 = (int32_t)((255 << 16) / span);     /* gray = (v - blank) * gain >> 16, v and span Q8 */
+    const unsigned w = d->cfg.width;
+    uint8_t *out = d->row;
+    switch (d->cfg.filter) {
+    case CVBS_FILTER_NEAREST:
+        for (unsigned i = 0; i < w; ++i, x += step) {
+            const int32_t v = (int32_t)rd(d, base + ((x + 32768u) >> 16)) << 8;
+            int32_t g = ((v - blank) * gain_q16) >> 16;
+            out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+        }
+        d->st.reads += w;
+        break;
+    case CVBS_FILTER_LINEAR:
+        for (unsigned i = 0; i < w; ++i, x += step) {
+            const uint64_t n = base + (x >> 16);
+            const int32_t a = rd(d, n), b = rd(d, n + 1u);
+            const int32_t v = (a << 8) + (int32_t)(((b - a) * (int32_t)((x >> 8) & 255u)));
+            int32_t g = ((v - blank) * gain_q16) >> 16;
+            out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+        }
+        d->st.reads += 2u * w;
+        break;
+    default: {
+        const unsigned bn = d->box_n;
+        const int32_t inv_q16 = (int32_t)(65536u / bn);
+        for (unsigned i = 0; i < w; ++i, x += step) {
+            const uint64_t n = base + (x >> 16);
+            unsigned sum = 0;
+            for (unsigned j = 0; j < bn; ++j) sum += rd(d, n + j);
+            const int32_t v = (int32_t)(((int64_t)sum * inv_q16) >> 8);
+            int32_t g = ((v - blank) * gain_q16) >> 16;
+            out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+        }
+        d->st.reads += (uint64_t)bn * w;
+        break;
+    }
+    }
+    ++d->fi.rows_out;
+    if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
+}
+
+/* Map active line i (0..active_lines-1) onto rows; emit every row whose
+ * source line is i. */
+static unsigned output_line(cvbs_decoder_t *d, unsigned i, uint64_t start_q8)
+{
+    unsigned n = 0;
+    const unsigned al = d->t->active_lines, h = d->cfg.height;
+    while (d->next_row < h) {
+        const unsigned src = (unsigned)(((uint32_t)d->next_row * 2u * al + al) / (2u * h));
+        if (src > i) break;
+        if (src == i) { emit_row(d, start_q8, d->next_row); ++n; }
+        ++d->next_row;
+    }
+    return n;
+}
+
+/* A field boundary: k = 0 is the current line `line_is_ref` lines ago. */
+static void field_start(cvbs_decoder_t *d, uint8_t parity, int32_t k_now, bool detected)
+{
+    if (d->k >= 0) {
+        d->fi.lines = (uint16_t)(d->k - k_now);
+        end_field(d);
+    } else {
+        begin_field(d);
+    }
+    d->parity = parity;
+    d->k = k_now;
+    if (detected) {
+        /* Standard from the field length (AUTO only). */
+        if (d->last_field_len && d->cfg.standard == CVBS_STD_AUTO) {
+            const unsigned len = d->last_field_len;
+            if (len >= 255u && len <= 270u && d->std != CVBS_STD_NTSC) set_standard(d, CVBS_STD_NTSC);
+            else if (len >= 305u && len <= 320u && d->std != CVBS_STD_PAL) set_standard(d, CVBS_STD_PAL);
+        }
+    }
+}
+
+static unsigned process_line(cvbs_decoder_t *d)
+{
+    const uint64_t c = (d->p_q8 + 128u) >> 8;
+    const int32_t e = find_edge(d, c, d->w);
+    const int64_t err_q8 = e == INT32_MIN ? 0 : (int64_t)((c << 8) + (uint64_t)(int64_t)e) - (int64_t)d->p_q8;
+    bool found = e != INT32_MIN;
+#ifdef CVBS_DEBUG
+    if (d->st.lines < 40000 && d->st.lines % 997 == 0) fprintf(stderr, "line %u k %d c %llu e %d w %d tip %d blank %d\n", d->st.lines, d->k, (unsigned long long)c, e, d->w, d->tip_q8, d->blank_q8);
+#endif
+    const int64_t abs_err = err_q8 < 0 ? -err_q8 : err_q8;
+
+    if (found && d->lock == CVBS_LOCKED && abs_err > (8 << 8)) {
+        /* Far from the flywheel: noise, or the source jumped. */
+        found = false;
+        if (++d->outliers >= 4u) { d->lock = CVBS_LOCKING; d->w = W_LOCKING; d->good = 0; }
+    } else if (found) {
+        d->outliers = 0;
+    }
+
+    if (found) {
+        const int kp_sh = d->lock == CVBS_LOCKED ? 3 : 1;     /* 1/8 locked, 1/2 locking */
+        const int ki_sh = d->lock == CVBS_LOCKED ? 6 : 3;
+        d->p_q8 += (uint64_t)(err_q8 >> kp_sh);
+        d->period_q8 += err_q8 >> ki_sh;
+        const int64_t nom = d->t->period_q8;
+        if (d->period_q8 > nom + nom / 64) d->period_q8 = nom + nom / 64;
+        if (d->period_q8 < nom - nom / 64) d->period_q8 = nom - nom / 64;
+        ++d->fi.syncs_found; ++d->st.syncs_found;
+        d->consec_miss = 0;
+        d->jit_sum += (uint32_t)abs_err; ++d->jit_n;
+        if (d->lock == CVBS_LOCKING && abs_err < (3 << 8)) {
+            if (++d->good >= 16u) {
+                d->lock = CVBS_LOCKED;
+                d->w = W_LOCKED;
+                if (!d->st.lock_at) d->st.lock_at = c ? c : 1u;
+            }
+        } else if (d->lock == CVBS_LOCKING) {
+            d->good = 0;
+        }
+    } else {
+        ++d->fi.syncs_missed; ++d->st.syncs_missed;
+        ++d->consec_miss;
+        if (d->consec_miss == 8u) d->w = W_LOCKING;
+        if (d->consec_miss >= 60u) {
+            /* Sync lost for ~4 ms: back to acquisition. */
+            ++d->st.relocks;
+            const uint64_t at = d->p_q8 >> 8;
+            cvbs_reset_lock(d);
+            d->scan = at;
+            return 0;
+        }
+    }
+
+    const uint64_t line_q8 = d->p_q8;              /* filtered line start */
+    const uint64_t line = (line_q8 + 128u) >> 8;
+    const int32_t th = (d->tip_q8 + d->blank_q8) >> 1;
+    const int64_t half = d->period_q8 >> 1;
+
+    /* Vertical probes: broad pulse a quarter line into each half. */
+    const uint8_t b1 = broad_probe(d, line + BROAD_OFF, th);
+    const uint8_t b2 = broad_probe(d, line + (uint64_t)(half >> 8) + BROAD_OFF, th);
+
+    unsigned rows = 0;
+    if (d->k >= 0) ++d->k;
+    ++d->fi.lines;
+
+    /* Field start patterns, decided one line late (the previous line is k = 0):
+     *   first field:  previous (b1,b2) = (1,1), current b1 = 1, and the line
+     *                 before it had no broad second half;
+     *   second field: previous = (0,1), current b1 = 1. */
+    bool vdet = false; uint8_t par = 0;
+    if (b1 && d->prev_b2) {
+        if (d->prev_b1 && !d->pp_b2) { vdet = true; par = 0; }
+        else if (!d->prev_b1) { vdet = true; par = 1; }
+    }
+    d->pp_b2 = d->prev_b2;
+    d->prev_b1 = b1; d->prev_b2 = b2;
+
+    if (vdet) {
+        const bool expected_window = d->k >= 0 &&
+            d->k + 8 >= (int32_t)d->t->lines_f[d->parity] && d->k <= (int32_t)d->t->lines_f[d->parity] + 8;
+        /* Once V-locked, only the field that is due next is accepted; anything
+         * else is noise and the vertical flywheel coasts over it. */
+        if (!d->vlocked) {
+            if (d->k >= 0) d->last_field_len = (uint32_t)d->k - 1u;
+            field_start(d, par, 1, true);
+            d->vlocked = true;
+            d->vcoast = 0;
+            d->voff_streak = 0;
+        } else if (expected_window && par == (d->parity ^ 1u)) {
+            /* Reference line found `off` lines away from the flywheel's
+             * prediction. One noisy probe moves a detection by a line, so a
+             * small offset is only believed when the next field repeats it. */
+            const int32_t off = d->k - 1 - (int32_t)d->t->lines_f[d->parity];
+            int32_t k_now = 1;
+            if (off != 0 && off >= -2 && off <= 2) {
+                if (off == d->voff_last) ++d->voff_streak; else d->voff_streak = 1;
+                d->voff_last = off;
+                if (d->voff_streak < 2u) k_now = 1 + off;
+            } else {
+                d->voff_streak = 0;
+                d->voff_last = 0;
+            }
+            d->last_field_len = (uint32_t)(d->k - k_now);
+            field_start(d, par, k_now, true);
+            d->vcoast = 0;
+        }
+    } else if (d->vlocked && d->k >= (int32_t)d->t->lines_f[d->parity] + 4) {
+        /* No V-sync where expected: coast into the next field. */
+        const uint8_t np = d->parity ^ 1u;
+        const int32_t knew = d->k - (int32_t)d->t->lines_f[d->parity];
+        field_start(d, np, knew, false);
+        if (++d->vcoast >= 4u) d->vlocked = false;
+    }
+
+    /* Levels from clean active-area lines only (VBI pulses are short). */
+    const int32_t fk = (int32_t)d->t->first_k[d->parity];
+    const bool active = d->k >= fk && d->k < fk + (int32_t)d->t->active_lines;
+    if (found && (active || !d->vlocked)) {
+        const int tip = avg_n(d, line + TIP_OFF, TIP_N, TIP_STEP);
+        const int porch = avg_n(d, line + PORCH_OFF, PORCH_N, 1u);
+        if (porch > tip + (2 << 8)) {
+            d->tip_q8 += (tip - d->tip_q8) >> 4;
+            d->blank_q8 += (porch - d->blank_q8) >> 4;
+        }
+    }
+    if (active && d->vlocked && d->lock != CVBS_UNLOCKED)
+        rows = output_line(d, (unsigned)(d->k - fk), line_q8);
+
+    d->p_q8 += (uint64_t)d->period_q8;
+    ++d->st.lines;
+    return rows;
+}
+
+unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
+{
+    if (!d->ring) return 0;
+    unsigned rows = 0;
+    const uint64_t ring = (uint64_t)d->mask + 1u;
+    const uint64_t oldest = head > ring - LAP_MARGIN ? head - (ring - LAP_MARGIN) : 0u;
+    for (;;) {
+        if (d->lock == CVBS_UNLOCKED) {
+            if (d->scan < oldest) {
+                d->st.samples += oldest - d->scan;
+                d->scan = oldest;
+                d->in_run = false;
+                d->n_edges = 0;
+            }
+            const uint64_t before = d->scan;
+            const cvbs_lock_t l0 = d->lock;
+            acquire(d, head);
+            if (d->lock == l0 && d->scan == before) break;
+            if (d->lock == CVBS_UNLOCKED && d->scan + 2u > head) break;
+            continue;
+        }
+        uint64_t p = d->p_q8 >> 8;
+        const uint64_t period = (uint64_t)(d->period_q8 >> 8);
+        if (p < oldest + (uint64_t)MAX_SEARCH) {
+            /* The producer lapped us: skip whole lines, the flywheel coasts. */
+            const uint64_t deficit = oldest + MAX_SEARCH - p;
+            const uint64_t n = deficit / period + 1u;
+            if (n > 4u * 313u) {
+                ++d->st.relocks;
+                cvbs_reset_lock(d);
+                d->scan = oldest;
+                continue;
+            }
+            d->p_q8 += n * (uint64_t)d->period_q8;
+            if (d->k >= 0) d->k += (int32_t)n;
+            d->fi.lines_lost += (uint16_t)n;
+            d->st.lines_lost += (uint32_t)n;
+            d->st.samples += n * period;
+            d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
+            continue;
+        }
+        if (p + period + (uint64_t)W_LOCKING + 16u > head) break;
+        rows += process_line(d);
+        d->st.samples += period;
+    }
+    return rows;
+}
