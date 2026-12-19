@@ -151,6 +151,25 @@ static uint32_t s_lb_owner_nodes;         /* output nodes seen complete by their
 static int64_t s_lb_last_us;
 static uint32_t s_lb_max_gap_us;          /* longest time between two service calls */
 void transport_lb_holes(int on) { s_lb_report_holes = on != 0; }
+/* GDMA burst for the two loopback channels (Pb): 0 single, 1 incr4, 2 incr8,
+ * 3 incr16 (+ descriptor bursts when > 0). The IDF loopback driver leaves
+ * them single; board run 13 measured the BitScrambler at 45% of real time
+ * (out_bytes / in_bytes), so it lapped the RX ring (+139-sample jumps). The
+ * receiver's own PARLIO channels use 32-byte bursts. */
+static volatile uint8_t s_lb_burst = 2;
+static void lb_apply_burst(void)
+{
+    const uint8_t b = s_lb_burst;
+    if (s_lb_tx_ch >= 0) {
+        AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.outdscr_burst_en_chn = b ? 1u : 0u;
+        AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.out_data_burst_mode_sel_chn = b;
+    }
+    if (s_lb_rx_ch >= 0) {
+        AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.indscr_burst_en_chn = b ? 1u : 0u;
+        AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.in_data_burst_mode_sel_chn = b;
+    }
+}
+void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
 static int s_lb_prev_out_idx = -1;   /* output node index one service tick ago */
 static bool s_lb_linked;             /* descriptors linked since the last (re)start */
@@ -220,6 +239,7 @@ static esp_err_t lb_start(void)
     lb_find_channels();
     if (s_lb_tx_ch < 0 || s_lb_rx_ch < 0) return ESP_ERR_NOT_FOUND;
     lb_stop();
+    lb_apply_burst();
     for (unsigned m = 0; m < LB_NODES; ++m) {
         dma_descriptor_t *d = &s_lb_rx[m];
         memset(d, 0, sizeof(*d));
@@ -1102,6 +1122,9 @@ void transport_print(void)
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    printf("DEMOD_LOOPBACK_BURST setting=%u tx_conf0=%08lx rx_conf0=%08lx\n", s_lb_burst,
+           (unsigned long)(s_lb_tx_ch >= 0 ? AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.val : 0u),
+           (unsigned long)(s_lb_rx_ch >= 0 ? AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.val : 0u));
     printf("DEMOD_LOOPBACK_FEED mode=%u holes=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
            s_lb_report_holes, (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
     printf("DEMOD_LOOPBACK_RATE in_bytes=%llu out_bytes=%llu owner_nodes=%lu (x2048=%llu) adv_hist=%lu/%lu/%lu/%lu "

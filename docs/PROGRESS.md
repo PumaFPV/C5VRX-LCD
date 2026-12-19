@@ -175,3 +175,13 @@ pads, heap at boot without PSRAM.
   output nodes per service call (histogram), longest gap between service calls. New feed mode 2
   (default): restart when the DMA latched a NULL next on an old tail (out_dscr 0, bf0 not the
   newest tail) and its FSM is idle.
+
+## 2026-12-19: run 13, the BitScrambler loopback runs at 45% of real time
+
+- `DEMOD_LOOPBACK_RATE`: out_bytes / in_bytes = 0.45 (both feed modes); owner-bit and bf0 node
+  counts agree, adv per call < 8 (no missed output laps). The demod program is 1:1 (read 16, write
+  16), so the loopback DMA is too slow: the TX descriptors (one per RX node) get relinked before
+  the DMA reaches them and it reads RX nodes one ring lap later: +16384 samples = the +139 jumps.
+- Likely cause: the IDF loopback driver leaves both GDMA channels at single-beat transfers (the
+  receiver's PARLIO channels use 32-byte bursts). Now incr8 + descriptor bursts by default; `Pb
+  <0..3>` switches (0 single .. 3 incr16), T prints the channel conf registers.
