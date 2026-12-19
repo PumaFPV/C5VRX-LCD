@@ -137,6 +137,15 @@ static int s_lb_next, s_lb_tail = -1, s_lb_out_idx;
 static uint64_t s_lb_out_total;   /* demod bytes written, monotonic across restarts */
 static portMUX_TYPE s_lb_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_lb_starts, s_lb_skips, s_lb_restarts, s_lb_released;
+/* Feed mode (Pq): 1 = restart only when the DMA has stopped on the previous
+ * tail (its descriptor written back and current), 0 = the first version:
+ * restart whenever the descriptor FSM reads idle. The FSM is also idle while
+ * the data of the current descriptor still moves; a restart then re-reads
+ * that descriptor (suspected: the demod stream repeated ~140 samples every
+ * ~0.6 ms, board capture 10). */
+static volatile uint8_t s_lb_mode = 1;
+static uint32_t s_lb_partial, s_lb_eofs;
+void transport_lb_mode(int mode) { s_lb_mode = (uint8_t)mode; }
 
 static uint64_t lb_head(void)
 {
@@ -234,6 +243,7 @@ void transport_demod_service(void)
             prev = k;
         }
         __asm__ __volatile__("fence rw, rw" ::: "memory");
+        const int old_tail = s_lb_tail;
         if (s_lb_tail < 0) {
             AHB_DMA.out_link_addr[s_lb_tx_ch].val = (uint32_t)&s_lb_tx[first];
             AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_start_chn = 1;
@@ -244,10 +254,20 @@ void transport_demod_service(void)
         s_lb_tail = prev;
         s_lb_next = active;
         s_lb_released += (uint32_t)pending;
+        /* Mode 1: the DMA needs a restart only if it already took the old
+         * tail's NULL next, i.e. it still points at the old tail and has
+         * written that descriptor back (owner 0 = data done). If it moved on
+         * to the new descriptors it follows them by itself. */
+        if (s_lb_mode == 1 && old_tail >= 0 &&
+            AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val == (uint32_t)&s_lb_tx[old_tail] &&
+            s_lb_tx[old_tail].dw0.owner == 0) {
+            AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
+            ++s_lb_restarts;
+        }
     }
-    /* Parked at the end of the chain: re-read the tail's next (a no-op when
-     * nothing new is linked). Also recovers a restart lost while running. */
-    if (s_lb_tail >= 0 && AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
+    /* Mode 0 (first version): parked at the end of the chain, re-read the
+     * tail's next. */
+    if (s_lb_mode == 0 && s_lb_tail >= 0 && AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
         ++s_lb_restarts;
     }
@@ -257,6 +277,16 @@ void transport_demod_service(void)
         const int o = (int)((cur - base) / sizeof(dma_descriptor_t));
         const int adv = (o - s_lb_out_idx + (int)LB_NODES) % (int)LB_NODES;
         if (adv) {
+            /* Output nodes the DMA closed short or with EOF (the stale rest of
+             * a short node would be read as samples). */
+            for (int j = 0; j < adv; ++j) {
+                dma_descriptor_t *rd = &s_lb_rx[(s_lb_out_idx + j) % (int)LB_NODES];
+                if (rd->dw0.length != LB_NODE) ++s_lb_partial;
+                if (rd->dw0.suc_eof) ++s_lb_eofs;
+                rd->dw0.length = 0;
+                rd->dw0.suc_eof = 0;
+                rd->dw0.owner = 1;
+            }
             portENTER_CRITICAL_SAFE(&s_lb_mux);
             s_lb_out_total += (uint64_t)adv * LB_NODE;
             portEXIT_CRITICAL_SAFE(&s_lb_mux);
@@ -988,6 +1018,8 @@ void transport_print(void)
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    printf("DEMOD_LOOPBACK_FEED mode=%u partial_nodes=%lu eof_nodes=%lu\n", s_lb_mode, (unsigned long)s_lb_partial,
+           (unsigned long)s_lb_eofs);
     printf("DEMOD_LOOPBACK running=%u ring=%u starts=%lu released=%lu skips=%lu restarts=%lu out_bytes=%llu tx_ch=%d rx_ch=%d\n",
            s_lb_running, s_demod_ring ? RAW_RING_BYTES : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
            (unsigned long)s_lb_skips, (unsigned long)s_lb_restarts, (unsigned long long)s_lb_out_total, s_lb_tx_ch, s_lb_rx_ch);

@@ -106,6 +106,7 @@ static video_feed_t s_synth_feed = {.ring_samples = SYNTH_RING, .stride = 1, .he
 
 __attribute__((weak)) const video_feed_t *transport_demod_feed(void) { return NULL; }
 __attribute__((weak)) void transport_demod_service(void) {}
+__attribute__((weak)) void transport_lb_mode(int mode) { (void)mode; }
 
 static const video_feed_t *feed(void)
 {
@@ -345,12 +346,19 @@ static void stats_service(void)
     const unsigned cpu = (unsigned)(s_st.cycles * 100u / esp_clk_cpu_freq());
     /* busy: the whole video task (decoder, LCD queueing, synthetic source). */
     const unsigned busy = s_st.wait_us >= 1000000u ? 0u : (unsigned)((1000000u - s_st.wait_us) / 10000u);
+    /* Input sample rate seen by the decoder (20000 ksps when the stream is
+     * real time; more = repeated data, less = lost data). */
+    static uint64_t last_head;
+    const video_feed_t *vf = feed();
+    const uint64_t now_head = vf && vf->head ? vf->head() : 0u;
+    const uint64_t in_rate = now_head >= last_head ? now_head - last_head : 0u;
+    last_head = now_head;
     static const char *const lock_name[] = {"NONE", "LOCKING", "LOCKED"};
     const cvbs_lock_t lk = cvbs_lock_state(s_dec);
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
                "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu "
-               "relock_miss=%lu relock_lap=%lu locking_fail=%lu\n",
+               "relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
@@ -360,7 +368,7 @@ static void stats_service(void)
                s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
                (unsigned long)s_synth_stalls, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
-               (unsigned long)t->locking_fail);
+               (unsigned long)t->locking_fail, (unsigned long)(in_rate / 1000u));
     /* OSD: channel, lock, sync %, fps */
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
     snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luF %luM", ch ? ch->name : "SYN",
@@ -583,6 +591,8 @@ void video_lcd_command(const char *line)
     case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
     case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
+    case 'q': { const int m = atoi(line) ? 1 : 0; transport_lb_mode(m);
+                printf("LOOPBACK feed mode=%d\n", m); break; }
     case 'n': s_synth.noise = (uint8_t)atoi(line); printf("SYNTH noise=%u\n", s_synth.noise); break;
     default:
         printf("P commands: g grab, r <KiB> raw, s stats, t LCD test, f <MHz> LCD clock, k LCD re-init, o <x> <y>, m <hex>, i invert, l letterbox, d OSD, "

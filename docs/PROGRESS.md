@@ -146,3 +146,18 @@ pads, heap at boot without PSRAM.
   start line; host tests pass.
 - Grab/capture: dumps pause decoding (console is priority 2); a grab without drawn fields now
   answers GRAB_REFUSED no_picture; the tools print progress and the last lines on a timeout.
+
+## 2026-12-19: capture 10, the demod stream is not continuous
+
+- Tool bug: `lcd_serial.open_port` set DTR/RTS low around the open, which left the chip stopped
+  (frozen screen, no output). Every "hang" after a `--port` command was this. Fixed.
+- First good capture (256 KiB, contiguous for 54 k samples): clean NTSC, sync every 1271 samples,
+  tip 12 / blank 25 / picture ~28-36 (the demod codes step by ~2.6, i.e. ~25 levels). But the
+  sync phase jumps by +131..141 samples (once +276) every ~10-27 k samples: a sync pulse is cut
+  after 55 samples and starts again 139 samples later, i.e. a stretch of the stream is repeated.
+  That is why the decoder never collects 16 clean lines (LOCKING -> relock).
+- Suspect: the TX outlink restart. The first version restarted whenever `outlink_park` read 1,
+  but that is the descriptor FSM, idle also while the current descriptor's data still moves; a
+  restart then re-reads that descriptor. New feed mode 1 (default): restart only when the DMA
+  still points at the previous tail and has written it back. `Pq 0|1` switches for A/B; T prints
+  short/EOF output nodes; VSTAT `in_ksps` shows the decoder's input rate (20000 = real time).
