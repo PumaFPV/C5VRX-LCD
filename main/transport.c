@@ -75,12 +75,16 @@ static const void *tracker_program(void) { return demod_program(s_demod); }
 /* Six-bit DAC only. Baseline wiring stays D4..D9. Clock Pin D10
  * relocates bit 2 (2k resistor) from D6/GPIO11 to D3/GPIO7 at boot.
  * D10/GPIO10 then carries PARLIO TX's clock, never an extra DAC bit. */
+#ifndef C5VRX_BOARD_SENSAIRSHUTTLE   /* LCD port: no DAC, no PARLIO TX */
 static const int s_dac_gpio[8] = {23, 24, 11, 12, 8, 9, -1, -1};
+#endif
 
 DMA_ATTR __attribute__((aligned(64))) uint8_t s_raw_ring[RAW_RING_BYTES];
 static parlio_rx_unit_handle_t s_rx;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
+#ifndef C5VRX_BOARD_SENSAIRSHUTTLE
 static parlio_tx_unit_handle_t s_tx;
+#endif
 static bitscrambler_handle_t s_bs;
 static bool s_tx_enabled;
 static bool s_rx_enabled, s_bs_enabled;
@@ -94,7 +98,9 @@ static unsigned output_word(void) { return s_output == 0u && s_affine ? s_affine
 static bool s_have_verified;
 static uint32_t s_restart_errors, s_rollbacks, s_rollback_fail;
 #define LIVE_TX_NODES ((RAW_RING_BYTES + 4091u) / 4092u)
+#ifndef C5VRX_BOARD_SENSAIRSHUTTLE
 DMA_ATTR __attribute__((aligned(64))) static dma_descriptor_t s_live_tx_nodes[LIVE_TX_NODES];
+#endif
 int s_rx_dma_ch = -1, s_tx_dma_ch = -1;
 ring_node_t s_rx_nodes[MAX_RING_DESCRIPTORS];
 int s_rx_node_count;
@@ -103,6 +109,162 @@ static struct {
     uint32_t calls, not_ready, source_invalid, pointer_invalid, lapped, timed_out;
     uint32_t max_us, max_advance;
 } s_control_copy;
+
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+/* C5VRX-LCD port (docs/PORT_NOTES.md, "Demod path into RAM"): no PARLIO TX.
+ * The same TX BitScrambler runs the unchanged demod program in loopback,
+ * memory -> BS -> memory, on a GDMA pair triggered by the otherwise unused
+ * UHCI. Its input chain is the raw ring's own descriptors, released one
+ * completed RX descriptor at a time (transport_demod_service, every 200 us
+ * from the video timer), so RX paces it as PARLIO TX's clock did and the BS
+ * never restarts between chunks (its tracker state carries over). Output:
+ * the 16-bit words the composite DAC got, into a 32 KiB demod ring that the
+ * LCD decoder reads (byte 0 of each word = the 6-bit code). */
+#include "video_lcd.h"
+#include "hal/gdma_channel.h"
+#include "esp_private/gdma.h"
+#include "driver/bitscrambler_loopback.h"
+static uint32_t rx_active_addr(void);
+#define LB_PERI SOC_GDMA_TRIG_PERIPH_UHCI0
+#define LB_NODE 2048u
+#define LB_NODES (RAW_RING_BYTES / LB_NODE)
+static uint8_t *s_demod_ring;
+DMA_ATTR static dma_descriptor_t s_lb_tx[MAX_RING_DESCRIPTORS];
+DMA_ATTR static dma_descriptor_t s_lb_rx[LB_NODES];
+static int s_lb_tx_ch = -1, s_lb_rx_ch = -1;
+static volatile bool s_lb_running;
+static int s_lb_next, s_lb_tail = -1, s_lb_out_idx;
+static uint64_t s_lb_out_total;   /* demod bytes written, monotonic across restarts */
+static portMUX_TYPE s_lb_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_lb_starts, s_lb_skips, s_lb_restarts, s_lb_released;
+
+static uint64_t lb_head(void)
+{
+    portENTER_CRITICAL_SAFE(&s_lb_mux);
+    const uint64_t bytes = s_lb_out_total;
+    portEXIT_CRITICAL_SAFE(&s_lb_mux);
+    return bytes / 2u;
+}
+static video_feed_t s_lb_feed = {.ring_samples = RAW_RING_BYTES / 2u, .stride = 2u, .head = lb_head};
+const video_feed_t *transport_demod_feed(void) { return s_demod_ring && s_lb_starts ? &s_lb_feed : NULL; }
+
+static void lb_find_channels(void)
+{
+    s_lb_tx_ch = s_lb_rx_ch = -1;
+    for (int k = 0; k < 3; ++k) {
+        if (AHB_DMA.channel[k].in.in_peri_sel.peri_in_sel_chn == LB_PERI) s_lb_rx_ch = k;
+        if (AHB_DMA.channel[k].out.out_peri_sel.peri_out_sel_chn == LB_PERI) s_lb_tx_ch = k;
+    }
+}
+
+static void lb_stop(void)
+{
+    s_lb_running = false;
+    if (s_lb_tx_ch >= 0) {
+        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_stop_chn = 1;
+        AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.out_rst_chn = 1;
+        AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.out_rst_chn = 0;
+    }
+    if (s_lb_rx_ch >= 0) {
+        AHB_DMA.channel[s_lb_rx_ch].in.in_link.inlink_stop_chn = 1;
+        AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.in_rst_chn = 1;
+        AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.in_rst_chn = 0;
+    }
+}
+
+/* Called with RX running and its descriptors known (s_rx_nodes). */
+static esp_err_t lb_start(void)
+{
+    if (!s_demod_ring) return ESP_OK;   /* no memory: receiver without LCD video */
+    lb_find_channels();
+    if (s_lb_tx_ch < 0 || s_lb_rx_ch < 0) return ESP_ERR_NOT_FOUND;
+    lb_stop();
+    for (unsigned m = 0; m < LB_NODES; ++m) {
+        dma_descriptor_t *d = &s_lb_rx[m];
+        memset(d, 0, sizeof(*d));
+        d->dw0.size = LB_NODE;
+        d->dw0.owner = 1;
+        d->buffer = s_demod_ring + m * LB_NODE;
+        d->next = &s_lb_rx[(m + 1u) % LB_NODES];
+    }
+    portENTER_CRITICAL(&s_lb_mux);
+    /* Keep the decoder's sample index monotonic: the ring restarts at node 0. */
+    s_lb_out_total = (s_lb_out_total + RAW_RING_BYTES - 1u) / RAW_RING_BYTES * RAW_RING_BYTES;
+    s_lb_out_idx = 0;
+    portEXIT_CRITICAL(&s_lb_mux);
+    __asm__ __volatile__("fence rw, rw" ::: "memory");
+    AHB_DMA.in_link_addr[s_lb_rx_ch].val = (uint32_t)&s_lb_rx[0];
+    AHB_DMA.channel[s_lb_rx_ch].in.in_link.inlink_start_chn = 1;
+    const int active = ring_node_index(rx_active_addr());
+    if (active < 0) return ESP_ERR_INVALID_STATE;
+    s_lb_next = active;   /* released once RX completes it */
+    s_lb_tail = -1;
+    ++s_lb_starts;
+    s_lb_running = true;
+    return ESP_OK;
+}
+
+void transport_demod_service(void)
+{
+    if (!s_lb_running || s_rx_node_count < 3) return;
+    const int n = s_rx_node_count;
+    const int active = ring_node_index(rx_active_addr());
+    if (active < 0) return;
+    int pending = (active - s_lb_next + n) % n;
+    if (pending > n - 3) {
+        /* Released too late (the oldest completed descriptors are about to
+         * be overwritten): continue from the newest two. Picture glitch. */
+        ++s_lb_skips;
+        s_lb_next = (active - 2 + n) % n;
+        pending = 2;
+    }
+    if (pending) {
+        const int first = s_lb_next;
+        int prev = -1;
+        for (int i = 0; i < pending; ++i) {
+            const int k = (first + i) % n;
+            dma_descriptor_t *d = &s_lb_tx[k];
+            d->dw0.size = s_rx_nodes[k].length;
+            d->dw0.length = s_rx_nodes[k].length;
+            d->dw0.suc_eof = 0;   /* never end the stream: the BS keeps its state */
+            d->dw0.owner = 1;
+            d->buffer = s_rx_nodes[k].buffer;
+            d->next = NULL;
+            if (prev >= 0) s_lb_tx[prev].next = d;
+            prev = k;
+        }
+        __asm__ __volatile__("fence rw, rw" ::: "memory");
+        if (s_lb_tail < 0) {
+            AHB_DMA.out_link_addr[s_lb_tx_ch].val = (uint32_t)&s_lb_tx[first];
+            AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_start_chn = 1;
+        } else {
+            s_lb_tx[s_lb_tail].next = &s_lb_tx[first];
+            __asm__ __volatile__("fence rw, rw" ::: "memory");
+        }
+        s_lb_tail = prev;
+        s_lb_next = active;
+        s_lb_released += (uint32_t)pending;
+    }
+    /* Parked at the end of the chain: re-read the tail's next (a no-op when
+     * nothing new is linked). Also recovers a restart lost while running. */
+    if (s_lb_tail >= 0 && AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
+        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
+        ++s_lb_restarts;
+    }
+    const uint32_t cur = AHB_DMA.channel[s_lb_rx_ch].in.in_dscr_bf0.val;
+    const uint32_t base = (uint32_t)&s_lb_rx[0];
+    if (cur >= base && cur < base + sizeof(s_lb_rx)) {
+        const int o = (int)((cur - base) / sizeof(dma_descriptor_t));
+        const int adv = (o - s_lb_out_idx + (int)LB_NODES) % (int)LB_NODES;
+        if (adv) {
+            portENTER_CRITICAL_SAFE(&s_lb_mux);
+            s_lb_out_total += (uint64_t)adv * LB_NODE;
+            portEXIT_CRITICAL_SAFE(&s_lb_mux);
+            s_lb_out_idx = o;
+        }
+    }
+}
+#endif
 
 void sync_dma_c2m(const void *addr, size_t size)
 {
@@ -120,6 +282,12 @@ void sync_dma_m2c(const void *addr, size_t size)
                           ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+/* LCD port: "TX" is the BitScrambler loopback; enabling is bookkeeping, the
+ * DMA starts in start_rings_tail and stops here. */
+static esp_err_t enable_tx(void) { s_tx_enabled = true; return ESP_OK; }
+static esp_err_t disable_tx(void) { lb_stop(); s_tx_enabled = false; return ESP_OK; }
+#else
 static esp_err_t enable_tx(void)
 {
     esp_err_t err = parlio_tx_unit_enable(s_tx);
@@ -133,6 +301,7 @@ static esp_err_t disable_tx(void)
     if (err == ESP_OK) s_tx_enabled = false;
     return err;
 }
+#endif
 
 static esp_err_t prepare_rx(void)
 {
@@ -165,6 +334,21 @@ static esp_err_t prepare_rx(void)
     return err;
 }
 
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+static esp_err_t prepare_tx(void)
+{
+    s_demod_ring = heap_caps_aligned_alloc(64, RAW_RING_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_demod_ring) memset(s_demod_ring, 0, RAW_RING_BYTES);
+    s_lb_feed.ring = s_demod_ring;
+    esp_err_t err = bitscrambler_loopback_create(&s_bs, SOC_BITSCRAMBLER_ATTACH_UHCI, LB_NODE);
+    if (err != ESP_OK) return err;
+    s_bs_enabled = true;   /* loopback_create enabled it */
+    printf("DEMOD_LOOPBACK bs=TX loopback trigger=UHCI demod_ring=%u%s heap_internal=%u\n",
+           s_demod_ring ? RAW_RING_BYTES : 0u, s_demod_ring ? "" : " (no memory: no LCD video)",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    return enable_tx();
+}
+#else
 static esp_err_t prepare_tx(void)
 {
     parlio_tx_unit_config_t cfg = {
@@ -203,6 +387,7 @@ static esp_err_t prepare_tx(void)
            experimental_clock_d10() ? 40000000u : 0u, cfg.data_gpio_nums[2]);
     return enable_tx();
 }
+#endif
 
 static esp_err_t start_rx(void)
 {
@@ -219,6 +404,7 @@ static esp_err_t start_rx(void)
  * raster chain. Re-submitting IDF loop transactions after repeated P hung
  * in its unbounded FIFO-ready spin. This chain never remounts driver loop
  * buffers, and the readiness wait yields with a bounded deadline. */
+#ifndef C5VRX_BOARD_SENSAIRSHUTTLE
 static esp_err_t start_tx(void)
 {
     size_t offset = 0;
@@ -253,6 +439,7 @@ static esp_err_t start_tx(void)
     parlio_ll_tx_enable_clock(&PARL_IO, true);
     return ESP_OK;
 }
+#endif
 
 /* The CPU LUT port follows lut_mode (ESP32-C5 TRM 44.3.1). On this
  * board, writes/readback under RUN or PAUSE fail; HALT with the normal
@@ -553,6 +740,20 @@ static void quiet_interrupts(void)
 /* RX first, TX three quarters of a ring later (nominal614us). Compared with
  * half a ring this buys8192 bytes for whole-descriptor/write-history guards,
  * for205us more video latency and no extra memory. */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+static esp_err_t start_rings_tail(void)
+{
+    quiet_interrupts();
+    s_rx_dma_ch = find_dma(true);
+    if (s_rx_dma_ch < 0) return ESP_ERR_NOT_FOUND;
+    if (clear_eof(s_rx_dma_ch, true) < 3) return ESP_ERR_INVALID_STATE;
+    const esp_err_t err = lb_start();
+    PARL_IO.int_clr.val = UINT32_MAX;
+    AHB_DMA.in_intr[s_rx_dma_ch].clr.val = UINT32_MAX;
+    BITSCRAMBLER.state[BITSCRAMBLER_DIR_TX].val = 1u << 31;
+    return err;
+}
+#else
 static esp_err_t start_rings_tail(void)
 {
     quiet_interrupts();
@@ -580,6 +781,7 @@ static esp_err_t start_rings_tail(void)
     BITSCRAMBLER.state[BITSCRAMBLER_DIR_TX].val = 1u << 31;
     return ESP_OK;
 }
+#endif
 
 esp_err_t transport_start(void)
 {
@@ -608,6 +810,10 @@ void transport_stop_tx(void)
 }
 
 /* Start a standalone descriptor chain (menu raster) on the TX GDMA. */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+void transport_start_chain(dma_descriptor_t *first) { (void)first; }   /* LCD port: no composite chain */
+void transport_stop_chain(void) {}
+#else
 void transport_start_chain(dma_descriptor_t *first)
 {
     if (s_transport_fault || enable_tx() != ESP_OK) return;
@@ -641,6 +847,7 @@ void transport_stop_chain(void)
 {
     if (s_tx_enabled && disable_tx() != ESP_OK) s_transport_fault = true;
 }
+#endif
 
 /* Menu -> live: the exact boot topology again. */
 static bool resume_live(const uint16_t *restore_lut)
@@ -701,7 +908,9 @@ void transport_resume_live(void)
 
 void transport_poll_faults(void)
 {
+#ifndef C5VRX_BOARD_SENSAIRSHUTTLE
     if (PARL_IO.int_raw.tx_fifo_rempty_int_raw) { ++s_tx_empty; PARL_IO.int_clr.tx_fifo_rempty_int_clr = 1; }
+#endif
     if (PARL_IO.int_raw.rx_fifo_wovf_int_raw) { ++s_rx_overflow; PARL_IO.int_clr.rx_fifo_wovf_int_clr = 1; }
     if (s_rx_dma_ch >= 0) {
         uint32_t raw = AHB_DMA.in_intr[s_rx_dma_ch].raw.val & 0xfcu;
@@ -778,6 +987,11 @@ void transport_print(void)
            (unsigned long)s_lut_writes, (unsigned long)s_lut_verify_fail,
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    printf("DEMOD_LOOPBACK running=%u ring=%u starts=%lu released=%lu skips=%lu restarts=%lu out_bytes=%llu tx_ch=%d rx_ch=%d\n",
+           s_lb_running, s_demod_ring ? RAW_RING_BYTES : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
+           (unsigned long)s_lb_skips, (unsigned long)s_lb_restarts, (unsigned long long)s_lb_out_total, s_lb_tx_ch, s_lb_rx_ch);
+#endif
     printf("CONTROL_COPY calls=%lu not_ready=%lu source_invalid=%lu pointer_invalid=%lu "
            "lapped=%lu timed_out=%lu max_us=%lu max_advance=%lu\n",
            (unsigned long)s_control_copy.calls, (unsigned long)s_control_copy.not_ready,

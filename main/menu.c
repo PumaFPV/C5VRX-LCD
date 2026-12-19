@@ -28,7 +28,14 @@ void transport_stop_chain(void);
 #define NODE_CHUNK  32u
 #define NODE_CHUNKS ((MENU_MAX_NODES + NODE_CHUNK - 1u) / NODE_CHUNK)
 
+#if defined(C5VRX_BOARD_SENSAIRSHUTTLE) && CONFIG_SPIRAM
+/* C5VRX-LCD port: no DMA reads the raster (the LCD stage copies UI rows with
+ * the CPU), so its ~95 KB live in PSRAM and the internal SRAM goes to the
+ * demod ring. */
+static EXT_RAM_BSS_ATTR __attribute__((aligned(64))) menu_raster_t s_raster;
+#else
 static DMA_ATTR __attribute__((aligned(64))) menu_raster_t s_raster;
+#endif
 static dma_descriptor_t *s_chunks[NODE_CHUNKS];
 static unsigned s_chunk_count, s_node_capacity, s_node_count;
 volatile int s_menu_cursor;

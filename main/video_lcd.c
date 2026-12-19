@@ -101,6 +101,7 @@ static uint64_t synth_head(void)
 static video_feed_t s_synth_feed = {.ring_samples = SYNTH_RING, .stride = 1, .head = synth_head};
 
 __attribute__((weak)) const video_feed_t *transport_demod_feed(void) { return NULL; }
+__attribute__((weak)) void transport_demod_service(void) {}
 
 static const video_feed_t *feed(void)
 {
@@ -360,9 +361,12 @@ static void stats_service(void)
     memset(&s_st, 0, sizeof(s_st));
 }
 
-static void IRAM_ATTR tick(void *arg)
+static void tick(void *arg)
 {
     (void)arg;
+    /* esp_timer task (high priority): pace the loopback here, independent of
+     * how busy the video task is. */
+    if (s_src == VIDEO_SRC_DEMOD) transport_demod_service();
     if (s_task) xTaskNotifyGive(s_task);
 }
 

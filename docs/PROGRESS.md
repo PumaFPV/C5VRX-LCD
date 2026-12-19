@@ -87,3 +87,19 @@ pads, heap at boot without PSRAM.
   0xE0 is mirrored and offset (RAM is 320 lines on that axis). Letterbox bars stay clean.
 - M4 (LCD bring-up, synthetic source) done on the board. The synthetic generator saturates the CPU
   (busy 99%), so its picture runs at ~13 fps; that is a test-source limit only.
+
+## 2026-12-19: M3 code: demod loopback (built, NOT yet run on the board)
+
+- LCD build has no PARLIO TX. The TX BitScrambler runs the unchanged demod program in loopback
+  (memory -> BS -> memory) on a GDMA pair triggered by the unused UHCI. Input: the raw ring's own
+  RX descriptors, linked into the loopback's TX chain as RX completes them
+  (`transport_demod_service`, every 200 us from the esp_timer task), so RX paces the BS and the
+  BS never restarts between chunks. Output: a 32 KiB demod ring of 16-bit words, 16 x 2 KiB
+  circular descriptors; the decoder reads byte 0 with stride 2. The write position comes from the
+  loopback RX descriptor pointer (2 KiB = 51 us granularity); the sample index stays monotonic
+  across transport restarts.
+- Upstream restart/verify/rollback machinery unchanged: "TX enable/start" are the loopback.
+- PSRAM build: the menu raster (~95 KB, no longer read by DMA) moves to PSRAM; HP SRAM left
+  129 KB static. PSRAM-off build: 22 KB static left, the demod ring does not fit (receiver runs,
+  no LCD video, logged). Needs a compact LCD UI buffer later.
+- Status: `T` prints a DEMOD_LOOPBACK line (released descriptors, skips, restarts, bytes out).

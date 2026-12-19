@@ -27,3 +27,5 @@ void video_lcd_command(const char *line);
 void video_lcd_console_poll(void);
 /* The demod feed, provided by the transport (M3); NULL until it runs. */
 const video_feed_t *transport_demod_feed(void);
+/* Paces the demod loopback; called from the video timer every 200 us. */
+void transport_demod_service(void);
