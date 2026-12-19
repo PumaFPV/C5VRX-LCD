@@ -56,7 +56,9 @@ static const init_cmd_t k_init[] = {
 
 void lcd_default_settings(lcd_settings_t *s)
 {
-    s->spi_hz = 20000000u;   /* Espressif runs this panel at 17-20 MHz; faster is a Pf experiment */
+    /* 25 fps of 284 x 240 RGB565 needs >= 27 Mbit/s: 40 MHz. Espressif's own
+     * board files use 17-20 MHz (no video). Pf <MHz> changes it at runtime. */
+    s->spi_hz = 40000000u;
     s->madctl = 0x60;     /* MV | MX: landscape; verified with lcd_test_pattern on the board */
     s->x_off = 0;
     s->y_off = 0;

@@ -69,7 +69,7 @@ static uint8_t s_row_copy[W];
 
 /* statistics, reset every second */
 static struct {
-    uint32_t drawn, fields, rows, drops, found, missed, lost, max_us;
+    uint32_t drawn, fields, rows, drops, found, missed, lost, max_us, wait_us, yields;
     uint64_t cycles;
     cvbs_field_info_t last;
 } s_st;
@@ -126,7 +126,7 @@ static const uint8_t k_font[][5] = {
 #define OSD_X 4u
 #define OSD_Y 3u
 #define OSD_ROWS (7u * OSD_SCALE)
-static char s_osd_text[24];
+static char s_osd_text[32];
 
 /* Draw the OSD line into one gray row (row index inside the picture). */
 static void osd_row(uint8_t *px, unsigned row)
@@ -330,24 +330,28 @@ static void stats_service(void)
     s_fps = s_st.drawn;
     const uint32_t lines = s_st.found + s_st.missed;
     const unsigned cpu = (unsigned)(s_st.cycles * 100u / esp_clk_cpu_freq());
+    /* busy: the whole video task (decoder, LCD queueing, synthetic source). */
+    const unsigned busy = s_st.wait_us >= 1000000u ? 0u : (unsigned)((1000000u - s_st.wait_us) / 10000u);
     static const char *const lock_name[] = {"NONE", "LOCKING", "LOCKED"};
     const cvbs_lock_t lk = cvbs_lock_state(s_dec);
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
-               "cpu=%u%% max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu\n",
+               "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
-               (unsigned long)s_st.missed, (unsigned long)s_st.lost, (unsigned long)t->relocks, cpu,
+               (unsigned long)s_st.missed, (unsigned long)s_st.lost, (unsigned long)t->relocks, cpu, busy, (unsigned long)s_st.yields,
+               (unsigned long)(lcd_settings()->spi_hz / 1000000u),
                (unsigned long)s_st.max_us, (unsigned long)s_st.drops, s_st.last.tip, s_st.last.blank,
                s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
                (unsigned long)s_synth_stalls);
     /* OSD: channel, lock, sync %, fps */
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
-    snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luFPS", ch ? ch->name : "SYN",
+    snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luF %luM", ch ? ch->name : "SYN",
              lk == CVBS_LOCKED ? (s_st.last.vlocked ? "LOCK" : "HLOCK") : "NOSYNC",
-             (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)s_st.drawn);
+             (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)s_st.drawn,
+             (unsigned long)(lcd_settings()->spi_hz / 1000000u));
     memset(&s_st, 0, sizeof(s_st));
 }
 
@@ -360,8 +364,23 @@ static void IRAM_ATTR tick(void *arg)
 static void video_task(void *arg)
 {
     (void)arg;
+    int64_t run_since = esp_timer_get_time();
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+        /* Never hog the CPU: when the task has not blocked for 20 ms (a
+         * source faster than the decoder, e.g. the synthetic one), sleep one
+         * tick so lower-priority tasks and IDLE run. Counted as yields. */
+        int64_t now = esp_timer_get_time();
+        if (now - run_since > 20000) {
+            ++s_st.yields;
+            vTaskDelay(1);
+            run_since = esp_timer_get_time();
+        }
+        const int64_t w0 = esp_timer_get_time();
+        if (ulTaskNotifyTake(pdTRUE, 0) == 0) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+            run_since = esp_timer_get_time();
+        }
+        s_st.wait_us += (uint32_t)(esp_timer_get_time() - w0);
         if (s_reinit) {
             s_reinit = false;
             lcd_settings_t ls = *lcd_settings();
