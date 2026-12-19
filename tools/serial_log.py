@@ -9,7 +9,7 @@ Part of a derivative of C5VRX by Twotoz and the C5VRX contributors. GPL-3.0-only
 --wait   waits for the port to appear (plug in after starting) and opens it
          without touching DTR/RTS, so the board boots normally from power-up.
 --reset  resets the chip through RTS (esptool style) before logging.
-Each --send is written after 2 s, then every 3 s (a line starting with P gets a newline).
+Each --send is written after 2 s, then every --every seconds (default 3) (a line starting with P gets a newline).
 """
 import argparse
 import glob
@@ -46,6 +46,7 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--seconds", type=float, default=15)
     ap.add_argument("--send", action="append", default=[])
+    ap.add_argument("--every", type=float, default=3.0, help="seconds between --send commands")
     ap.add_argument("--reset", action="store_true", help="reset the board first to log the boot")
     ap.add_argument("--wait", action="store_true", help="wait for the port to appear (plug in after starting)")
     a = ap.parse_args()
@@ -76,7 +77,7 @@ def main():
                 except serial.SerialTimeoutException:
                     ser.reset_output_buffer()   # drop it, or closing the port hangs
                     sys.stdout.write(f"\n>>> board not reading, could not send {cmd!r}\n")
-                next_send = time.time() + 3
+                next_send = time.time() + a.every
     finally:
         sys.stdout.write(f"\n>>> {got} bytes received in {time.time() - t0:.1f} s\n")
         sys.stdout.flush()
