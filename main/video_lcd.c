@@ -52,7 +52,7 @@
 static TaskHandle_t s_task;
 static video_source_t s_src;
 static cvbs_decoder_t *s_dec;
-static uint8_t s_dec_mem[1024] __attribute__((aligned(8)));
+static uint8_t s_dec_mem[1536] __attribute__((aligned(8)));
 static cvbs_config_t s_cfg;
 static const uint8_t *s_attached;
 
@@ -509,7 +509,12 @@ esp_err_t video_lcd_start(video_source_t src)
     lcd_default_settings(&ls);
     esp_err_t err = lcd_init(&ls);
     if (err != ESP_OK) return err;
-    if (cvbs_decoder_size() > sizeof(s_dec_mem)) return ESP_ERR_NO_MEM;
+    if (cvbs_decoder_size() > sizeof(s_dec_mem)) {
+        /* (Board run 13: the hole queue grew the decoder past 1024 bytes and
+         * the video silently never started.) */
+        printf("VIDEO start FAILED decoder_bytes=%u > %u\n", (unsigned)cvbs_decoder_size(), (unsigned)sizeof(s_dec_mem));
+        return ESP_ERR_NO_MEM;
+    }
     s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
                             .hcrop_permille = 0, .field_mask = 1, .acq_budget = 1024};
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
