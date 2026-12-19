@@ -81,6 +81,7 @@ typedef struct {
     uint32_t relock_miss;    /* relocks: 60 lines in a row without a sync edge */
     uint32_t relock_lap;     /* relocks: the producer lapped the decoder by > 4 fields */
     uint32_t locking_fail;   /* LOCKING -> back to searching without reaching LOCKED */
+    uint32_t holes, holes_dropped;
     uint64_t lock_at;        /* absolute sample index of the first LOCKED line (0: never) */
 } cvbs_stats_t;
 
@@ -102,6 +103,15 @@ void cvbs_set_callbacks(cvbs_decoder_t *d, cvbs_row_cb row, cvbs_field_cb field,
 void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, uint8_t stride, uint64_t start);
 /* Decode up to (not including) absolute sample `head`. Returns rows emitted. */
 unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head);
+
+/* A stretch of the ring that holds no signal: [at, at + len) in absolute
+ * sample indices (the producer closed a buffer short and the rest of it is
+ * stale; C5VRX-LCD loopback). The decoder skips it: acquisition restarts its
+ * edge chain after it, the line flywheel moves later lines by len. Holes must
+ * be given in increasing order, before cvbs_process reaches them; up to
+ * CVBS_MAX_HOLES pending (more are dropped and counted). */
+#define CVBS_MAX_HOLES 32u
+void cvbs_hole(cvbs_decoder_t *d, uint64_t at, uint32_t len);
 /* Change the output geometry/filter without losing lock. */
 void cvbs_reconfigure(cvbs_decoder_t *d, const cvbs_config_t *cfg);
 void cvbs_reset_lock(cvbs_decoder_t *d);

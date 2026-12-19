@@ -143,7 +143,14 @@ static uint32_t s_lb_starts, s_lb_skips, s_lb_restarts, s_lb_released;
  * the data of the current descriptor still moves; a restart then re-reads
  * that descriptor (suspected: the demod stream repeated ~140 samples every
  * ~0.6 ms, board capture 10). */
-static volatile uint8_t s_lb_mode = 1;
+static volatile uint8_t s_lb_mode = 2;
+static volatile bool s_lb_report_holes;   /* Ph: short output nodes as decoder holes (off: unproven) */
+static uint64_t s_lb_in_bytes;            /* input bytes linked to the BitScrambler */
+static uint32_t s_lb_adv_hist[4];         /* output nodes per service call: <8, 8-11, 12-14, 15 */
+static uint32_t s_lb_owner_nodes;         /* output nodes seen complete by their owner bit */
+static int64_t s_lb_last_us;
+static uint32_t s_lb_max_gap_us;          /* longest time between two service calls */
+void transport_lb_holes(int on) { s_lb_report_holes = on != 0; }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
 static int s_lb_prev_out_idx = -1;   /* output node index one service tick ago */
 static bool s_lb_linked;             /* descriptors linked since the last (re)start */
@@ -156,7 +163,30 @@ static uint64_t lb_head(void)
     portEXIT_CRITICAL_SAFE(&s_lb_mux);
     return bytes / 2u;
 }
-static video_feed_t s_lb_feed = {.ring_samples = RAW_RING_BYTES / 2u, .stride = 2u, .head = lb_head};
+/* Output nodes the DMA closed short (it does so around every TX restart):
+ * the rest of such a node is stale ring data, the stream continues in the
+ * next node. Reported as holes so the decoder skips them (board capture 12:
+ * ~20% of nodes short, each inserting ~140 stale samples). */
+#define LB_HOLES 64u
+static uint64_t s_lb_hole_at[LB_HOLES];
+static uint32_t s_lb_hole_len[LB_HOLES];
+static volatile uint32_t s_lb_hole_n;   /* holes ever produced */
+static unsigned lb_holes(uint32_t *seen, uint64_t *at, uint32_t *len, unsigned max)
+{
+    portENTER_CRITICAL_SAFE(&s_lb_mux);
+    const uint32_t n = s_lb_hole_n;
+    if (n - *seen > LB_HOLES) *seen = n - LB_HOLES;
+    unsigned k = 0;
+    while (*seen != n && k < max) {
+        at[k] = s_lb_hole_at[*seen % LB_HOLES];
+        len[k] = s_lb_hole_len[*seen % LB_HOLES];
+        ++*seen;
+        ++k;
+    }
+    portEXIT_CRITICAL_SAFE(&s_lb_mux);
+    return k;
+}
+static video_feed_t s_lb_feed = {.ring_samples = RAW_RING_BYTES / 2u, .stride = 2u, .head = lb_head, .holes = lb_holes};
 const video_feed_t *transport_demod_feed(void) { return s_demod_ring && s_lb_starts ? &s_lb_feed : NULL; }
 
 static void lb_find_channels(void)
@@ -199,8 +229,15 @@ static esp_err_t lb_start(void)
         d->next = &s_lb_rx[(m + 1u) % LB_NODES];
     }
     portENTER_CRITICAL(&s_lb_mux);
-    /* Keep the decoder's sample index monotonic: the ring restarts at node 0. */
+    /* Keep the decoder's sample index monotonic: the ring restarts at node 0.
+     * The skipped stretch holds no new signal: a hole. */
+    const uint64_t before = s_lb_out_total;
     s_lb_out_total = (s_lb_out_total + RAW_RING_BYTES - 1u) / RAW_RING_BYTES * RAW_RING_BYTES;
+    if (s_lb_out_total > before) {
+        s_lb_hole_at[s_lb_hole_n % LB_HOLES] = (before + 1u) / 2u;
+        s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(s_lb_out_total / 2u - (before + 1u) / 2u);
+        ++s_lb_hole_n;
+    }
     s_lb_out_idx = 0;
     portEXIT_CRITICAL(&s_lb_mux);
     __asm__ __volatile__("fence rw, rw" ::: "memory");
@@ -220,6 +257,9 @@ static esp_err_t lb_start(void)
 void transport_demod_service(void)
 {
     if (!s_lb_running || s_rx_node_count < 3) return;
+    const int64_t now_us = esp_timer_get_time();
+    if (s_lb_last_us && now_us - s_lb_last_us > (int64_t)s_lb_max_gap_us) s_lb_max_gap_us = (uint32_t)(now_us - s_lb_last_us);
+    s_lb_last_us = now_us;
     const int n = s_rx_node_count;
     const int active = ring_node_index(rx_active_addr());
     if (active < 0) return;
@@ -243,6 +283,7 @@ void transport_demod_service(void)
             d->dw0.owner = 1;
             d->buffer = s_rx_nodes[k].buffer;
             d->next = NULL;
+            s_lb_in_bytes += s_rx_nodes[k].length;
             if (prev >= 0) s_lb_tx[prev].next = d;
             prev = k;
         }
@@ -279,6 +320,17 @@ void transport_demod_service(void)
             ++s_lb_stall_restarts;
         }
     }
+    /* Mode 2: the DMA latched a NULL next (out_dscr 0) on a descriptor that
+     * is not the newest tail, and its FSM is idle: it stopped at an old tail
+     * before the descriptors linked since. Restart at once. */
+    if (s_lb_mode == 2 && s_lb_tail >= 0 && s_lb_linked &&
+        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn &&
+        AHB_DMA.channel[s_lb_tx_ch].out.out_dscr.val == 0u &&
+        AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val != (uint32_t)&s_lb_tx[s_lb_tail]) {
+        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
+        s_lb_linked = false;
+        ++s_lb_restarts;
+    }
     /* Mode 0 (first version): parked at the end of the chain, re-read the
      * tail's next. */
     if (s_lb_mode == 0 && s_lb_tail >= 0 && AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
@@ -290,16 +342,33 @@ void transport_demod_service(void)
     if (cur >= base && cur < base + sizeof(s_lb_rx)) {
         const int o = (int)((cur - base) / sizeof(dma_descriptor_t));
         const int adv = (o - s_lb_out_idx + (int)LB_NODES) % (int)LB_NODES;
+        ++s_lb_adv_hist[adv < 8 ? 0 : adv < 12 ? 1 : adv < 15 ? 2 : 3];
+        /* Owner bits: the DMA clears them as it completes nodes (we set them
+         * again below): counts nodes independently of the bf0 position. */
+        for (unsigned m = 0; m < LB_NODES; ++m)
+            if (!s_lb_rx[m].dw0.owner) { ++s_lb_owner_nodes; s_lb_rx[m].dw0.owner = 1; }
         if (adv) {
             /* Output nodes the DMA closed short or with EOF (the stale rest of
              * a short node would be read as samples). */
             for (int j = 0; j < adv; ++j) {
                 dma_descriptor_t *rd = &s_lb_rx[(s_lb_out_idx + j) % (int)LB_NODES];
-                if (rd->dw0.length != LB_NODE) ++s_lb_partial;
+                if (rd->dw0.length != LB_NODE) {
+                    ++s_lb_partial;
+                    if (!s_lb_report_holes) goto no_hole;
+                    const uint64_t start = s_lb_out_total + (uint64_t)j * LB_NODE;
+                    const uint64_t at = (start + rd->dw0.length + 1u) / 2u, end = (start + LB_NODE) / 2u;
+                    if (end > at) {
+                        portENTER_CRITICAL_SAFE(&s_lb_mux);
+                        s_lb_hole_at[s_lb_hole_n % LB_HOLES] = at;
+                        s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(end - at);
+                        ++s_lb_hole_n;
+                        portEXIT_CRITICAL_SAFE(&s_lb_mux);
+                    }
+                }
+            no_hole:
                 if (rd->dw0.suc_eof) ++s_lb_eofs;
                 rd->dw0.length = 0;
                 rd->dw0.suc_eof = 0;
-                rd->dw0.owner = 1;
             }
             portENTER_CRITICAL_SAFE(&s_lb_mux);
             s_lb_out_total += (uint64_t)adv * LB_NODE;
@@ -1033,8 +1102,13 @@ void transport_print(void)
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
-    printf("DEMOD_LOOPBACK_FEED mode=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
-           (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
+    printf("DEMOD_LOOPBACK_FEED mode=%u holes=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
+           s_lb_report_holes, (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
+    printf("DEMOD_LOOPBACK_RATE in_bytes=%llu out_bytes=%llu owner_nodes=%lu (x2048=%llu) adv_hist=%lu/%lu/%lu/%lu "
+           "max_service_gap_us=%lu\n", (unsigned long long)s_lb_in_bytes, (unsigned long long)s_lb_out_total,
+           (unsigned long)s_lb_owner_nodes, (unsigned long long)s_lb_owner_nodes * LB_NODE,
+           (unsigned long)s_lb_adv_hist[0], (unsigned long)s_lb_adv_hist[1], (unsigned long)s_lb_adv_hist[2],
+           (unsigned long)s_lb_adv_hist[3], (unsigned long)s_lb_max_gap_us);
     if (s_lb_tx_ch >= 0) {
         const int t = s_lb_tail;
         printf("DEMOD_LOOPBACK_DMA park=%u bf0=%08lx dscr=%08lx tail=%d tail_addr=%08lx tail_owner=%u tail_next=%08lx tx0=%08lx\n",

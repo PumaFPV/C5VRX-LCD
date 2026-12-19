@@ -161,3 +161,17 @@ pads, heap at boot without PSRAM.
   restart then re-reads that descriptor. New feed mode 1 (default): restart only when the DMA
   still points at the previous tail and has written it back. `Pq 0|1` switches for A/B; T prints
   short/EOF output nodes; VSTAT `in_ksps` shows the decoder's input rate (20000 = real time).
+
+## 2026-12-19: capture 12, lap loss rather than stale holes
+
+- Both feed modes: sync phase jumps of +131..149 samples, never other sizes, and VSTAT
+  `in_ksps` 7.6-9 M (real time is 20 M). A jump of constant +139 = 16384 mod 1271 is what a
+  missed lap of the 32 KiB output ring produces (the decoder reads data one lap newer than it
+  thinks); short-node holes would give variable jumps and an input rate above real time.
+- Implemented anyway, kept off: decoder holes (`cvbs_hole`, skipped by acquisition, flywheel and
+  row sampler; host `--holes`: 0 relocks with hole info vs 38 without) and loopback hole reports
+  (`Ph 1`).
+- This build measures: input bytes linked vs output bytes counted, output nodes by owner bit,
+  output nodes per service call (histogram), longest gap between service calls. New feed mode 2
+  (default): restart when the DMA latched a NULL next on an old tail (out_dscr 0, bf0 not the
+  newest tail) and its FSM is idle.

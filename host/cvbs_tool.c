@@ -62,6 +62,12 @@ int main(int argc, char **argv)
     const char *in = argv[1];
     double seconds = 0.5;
     unsigned stride = 1, ring = 16384, chunk = 2048, lag_every = 0, lag = 0;
+    /* --holes P: like the C5VRX-LCD loopback, the producer writes 1024-sample
+     * nodes and closes P per mille of them short (64..400 samples left with
+     * stale ring data); the real stream continues in the next node. The
+     * decoder is told (cvbs_hole) unless --no-hole-info. */
+    unsigned holes_pm = 0, hole_info = 1;
+    uint32_t hole_rng = 12345u;
     cvbs_config_t cfg = {.width = 284, .height = 240, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR};
     host_t h = {0};
     h.last = 0xffffffffu;
@@ -70,6 +76,8 @@ int main(int argc, char **argv)
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         if (!strcmp(a, "--stride")) { stride = (unsigned)atoi(v); ++i; }
         else if (!strcmp(a, "--ring")) { ring = (unsigned)atoi(v); ++i; }
+        else if (!strcmp(a, "--holes")) { holes_pm = (unsigned)atoi(v); ++i; }
+        else if (!strcmp(a, "--no-hole-info")) { hole_info = 0; }
         else if (!strcmp(a, "--chunk")) { chunk = (unsigned)atoi(v); ++i; }
         else if (!strcmp(a, "--width")) { cfg.width = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--height")) { cfg.height = (uint16_t)atoi(v); ++i; }
@@ -121,9 +129,22 @@ int main(int argc, char **argv)
         cvbs_process(d, head);
     }
     while (!use_synth && (got = fread(buf, stride, chunk, f)) > 0) {
-        for (size_t i = 0; i < got; ++i)
-            memcpy(ringbuf + (size_t)((head + i) & (ring - 1u)) * stride, buf + i * stride, stride);
-        head += got;
+        for (size_t i = 0; i < got; ++i) {
+            if (holes_pm && (head & 1023u) == 0u) {
+                hole_rng = hole_rng * 1103515245u + 12345u;
+                if ((hole_rng >> 16) % 1000u < holes_pm) {
+                    const uint32_t len = 64u + (hole_rng >> 8) % 337u;
+                    if (hole_info) cvbs_hole(d, head + 1024u - len, len);
+                    /* the node takes 1024 - len real samples, the rest stays stale */
+                    for (size_t k = 0; k < 1024u - len && i < got; ++k, ++i, ++head)
+                        memcpy(ringbuf + (size_t)(head & (ring - 1u)) * stride, buf + i * stride, stride);
+                    head += len;
+                    if (i >= got) break;
+                }
+            }
+            memcpy(ringbuf + (size_t)(head & (ring - 1u)) * stride, buf + i * stride, stride);
+            ++head;
+        }
         ++chunks;
         /* A stalled consumer: skip the decode for `lag` samples' worth of chunks. */
         if (lag_every && chunks % lag_every == 0u) {

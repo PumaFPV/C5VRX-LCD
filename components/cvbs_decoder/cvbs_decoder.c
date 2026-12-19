@@ -95,6 +95,8 @@ struct cvbs_decoder {
     uint32_t jit_sum; uint32_t jit_n;
 
     cvbs_stats_t st;
+    uint64_t hole_at[CVBS_MAX_HOLES]; uint32_t hole_len[CVBS_MAX_HOLES];
+    unsigned hole_r, hole_n;     /* queue */
     uint8_t row[CVBS_MAX_WIDTH];
     uint32_t step_q16, crop_q16;
     uint16_t box_n;
@@ -414,10 +416,17 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
     const int32_t gain_q16 = (int32_t)((255 << 16) / span);     /* gray = (v - blank) * gain >> 16, v and span Q8 */
     const unsigned w = d->cfg.width;
     uint8_t *out = d->row;
+    /* A hole inside this line: samples from it on are len further. */
+    uint64_t hs = UINT64_MAX; uint32_t hl = 0;
+    if (d->hole_n && d->hole_at[d->hole_r] > base && d->hole_at[d->hole_r] < base + 2048u) {
+        hs = d->hole_at[d->hole_r];
+        hl = d->hole_len[d->hole_r];
+    }
+#define HOLE_ADJ(n) ((n) >= hs ? (n) + hl : (n))
     switch (d->cfg.filter) {
     case CVBS_FILTER_NEAREST:
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const int32_t v = (int32_t)rd(d, base + ((x + 32768u) >> 16)) << 8;
+            const int32_t v = (int32_t)rd(d, HOLE_ADJ(base + ((x + 32768u) >> 16))) << 8;
             int32_t g = ((v - blank) * gain_q16) >> 16;
             out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
         }
@@ -425,7 +434,7 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         break;
     case CVBS_FILTER_LINEAR:
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const uint64_t n = base + (x >> 16);
+            const uint64_t n = HOLE_ADJ(base + (x >> 16));
             const int32_t a = rd(d, n), b = rd(d, n + 1u);
             const int32_t v = (a << 8) + (int32_t)(((b - a) * (int32_t)((x >> 8) & 255u)));
             int32_t g = ((v - blank) * gain_q16) >> 16;
@@ -437,7 +446,7 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         const unsigned bn = d->box_n;
         const int32_t inv_q16 = (int32_t)(65536u / bn);
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const uint64_t n = base + (x >> 16);
+            const uint64_t n = HOLE_ADJ(base + (x >> 16));
             unsigned sum = 0;
             for (unsigned j = 0; j < bn; ++j) sum += rd(d, n + j);
             const int32_t v = (int32_t)(((int64_t)sum * inv_q16) >> 8);
@@ -448,6 +457,7 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         break;
     }
     }
+#undef HOLE_ADJ
     ++d->fi.rows_out;
     if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
 }
@@ -640,6 +650,23 @@ static unsigned process_line(cvbs_decoder_t *d)
     return rows;
 }
 
+void cvbs_hole(cvbs_decoder_t *d, uint64_t at, uint32_t len)
+{
+    if (!len) return;
+    if (d->hole_n >= CVBS_MAX_HOLES) { ++d->st.holes_dropped; return; }
+    const unsigned w = (d->hole_r + d->hole_n) % CVBS_MAX_HOLES;
+    d->hole_at[w] = at;
+    d->hole_len[w] = len;
+    ++d->hole_n;
+    ++d->st.holes;
+}
+
+static inline void hole_pop(cvbs_decoder_t *d)
+{
+    d->hole_r = (d->hole_r + 1u) % CVBS_MAX_HOLES;
+    --d->hole_n;
+}
+
 unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
 {
     if (!d->ring) return 0;
@@ -654,12 +681,38 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
                 d->in_run = false;
                 d->n_edges = 0;
             }
+            /* Holes: passed ones are dropped; at one, jump over it and start
+             * a new edge chain (gaps across it are not line periods). */
+            while (d->hole_n && d->hole_at[d->hole_r] + d->hole_len[d->hole_r] <= d->scan) hole_pop(d);
+            if (d->hole_n && d->hole_at[d->hole_r] <= d->scan) {
+                const uint64_t end = d->hole_at[d->hole_r] + d->hole_len[d->hole_r];
+                if (end > head) break;               /* hole not yet behind us */
+                d->st.samples += end - d->scan;
+                d->scan = end;
+                d->in_run = false;
+                d->n_edges = 0;
+                d->acq_prev = 0xffffu;
+                hole_pop(d);
+                continue;
+            }
             const uint64_t before = d->scan;
             const cvbs_lock_t l0 = d->lock;
             /* (A level measurement first needs two lines at once.) */
             const uint64_t allow = d->cfg.acq_budget + (d->have_levels ? 0u : 2600u);
-            const uint64_t lim = d->cfg.acq_budget && head > d->scan + allow ? d->scan + allow : head;
+            uint64_t lim = d->cfg.acq_budget && head > d->scan + allow ? d->scan + allow : head;
+            const bool hole_ahead = d->hole_n && d->hole_at[d->hole_r] < lim;
+            if (hole_ahead) {
+                lim = d->hole_at[d->hole_r];
+                /* a level measurement must not straddle a hole */
+                if (!d->have_levels && lim < d->scan + 2600u) {
+                    d->scan = lim;
+                    continue;
+                }
+            }
             acquire(d, lim);
+            if (hole_ahead && d->lock == CVBS_UNLOCKED) {
+                if (d->scan + 2u > lim) continue;   /* at the hole: jump it next pass */
+            }
 #ifdef CVBS_DEBUG
             fprintf(stderr, "acq head=%llu scan=%llu lim=%llu lv=%d b=%u lock=%d\n", (unsigned long long)head, (unsigned long long)d->scan, (unsigned long long)lim, d->have_levels, d->cfg.acq_budget, d->lock);
 #endif
@@ -667,6 +720,12 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             if (d->lock == l0 && d->scan == before) break;
             if (d->lock == CVBS_UNLOCKED && d->scan + 2u > head) break;
             continue;
+        }
+        /* A hole before the line start: the signal after it is len samples
+         * later than the flywheel thinks. */
+        while (d->hole_n && d->hole_at[d->hole_r] <= (d->p_q8 >> 8)) {
+            d->p_q8 += (uint64_t)d->hole_len[d->hole_r] << 8;
+            hole_pop(d);
         }
         uint64_t p = d->p_q8 >> 8;
         const uint64_t period = (uint64_t)(d->period_q8 >> 8);

@@ -18,6 +18,11 @@ typedef struct {
     uint32_t ring_samples;
     uint8_t stride;
     uint64_t (*head)(void);   /* called by the video task; may also produce */
+    /* Optional: stretches without signal ([at, at+len) in samples), in order.
+     * Returns how many were copied, starting with the hole after *seen;
+     * *seen counts holes ever produced (a consumer that fell behind more than
+     * the producer's queue loses the oldest). */
+    unsigned (*holes)(uint32_t *seen, uint64_t *at, uint32_t *len, unsigned max);
 } video_feed_t;
 
 esp_err_t video_lcd_start(video_source_t src);
