@@ -61,3 +61,15 @@ the PSRAM-off boot no longer allocates the composite menu chain (~18-22 KB at th
 Open: LCD offsets and MADCTL orientation (test pattern), maximum SPI clock through the
 GPIO matrix (SPI2 IOMUX pins are 6/7, the LCD is on 23/24), IQ sampling phase on these
 pads, heap at boot without PSRAM.
+
+## 2026-12-19: first board run (synthetic build)
+
+- The firmware runs: decoder locked on the synthetic card (100% sync, 0 missed, vlock), 37% CPU,
+  console and VSTAT fine. The synthetic generator can't produce 20 MS/s in real time, so the card
+  runs at about half speed (`synth_stall`); the real demod ring is filled by hardware.
+- LCD black with the backlight on, although init reported ok. Probable cause: CS held low by GPIO
+  across the SPI bus's first mode-3 clock edge, so the panel was one bit out of step for good.
+  Fix: driver-managed CS (as Espressif's board files), 20 MHz default (Espressif: 17-20 MHz),
+  `Pf <MHz>` / `Pk` to change the clock / re-initialise at runtime.
+- Tooling: the USB console wedged when a tool wrote to a board that wasn't reading; `serial_log.py`
+  now has `--wait` (open on plug-in without touching DTR/RTS), write timeouts and a clean close.

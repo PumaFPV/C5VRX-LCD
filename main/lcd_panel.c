@@ -25,6 +25,7 @@
 static esp_lcd_panel_io_handle_t s_io;
 static lcd_settings_t s_set;
 static bool s_ready;
+static uint32_t s_io_hz;
 static volatile uint32_t s_done, s_queued;
 
 static bool IRAM_ATTR on_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
@@ -55,7 +56,7 @@ static const init_cmd_t k_init[] = {
 
 void lcd_default_settings(lcd_settings_t *s)
 {
-    s->spi_hz = 40000000u;
+    s->spi_hz = 20000000u;   /* Espressif runs this panel at 17-20 MHz; faster is a Pf experiment */
     s->madctl = 0x60;     /* MV | MX: landscape; verified with lcd_test_pattern on the board */
     s->x_off = 0;
     s->y_off = 0;
@@ -92,12 +93,11 @@ esp_err_t lcd_init(const lcd_settings_t *s)
     s_set = *s;
     if (!s_io) {
         const gpio_config_t out = {
-            .pin_bit_mask = (1ull << BOARD_LCD_PWR_GPIO) | (1ull << BOARD_LCD_CS_GPIO),
+            .pin_bit_mask = 1ull << BOARD_LCD_PWR_GPIO,
             .mode = GPIO_MODE_OUTPUT,
         };
         gpio_config(&out);
         /* Power cycle: the panel has no reset line. */
-        gpio_set_level(BOARD_LCD_CS_GPIO, 1);
         lcd_power(false);
         vTaskDelay(pdMS_TO_TICKS(30));
         lcd_power(true);
@@ -112,8 +112,20 @@ esp_err_t lcd_init(const lcd_settings_t *s)
         };
         esp_err_t err = spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO);
         if (err != ESP_OK) return err;
+    }
+    if (s_io && s_io_hz != s->spi_hz) {
+        /* New SPI clock: recreate the panel IO (the queue must be idle). */
+        esp_lcd_panel_io_del(s_io);
+        s_io = NULL;
+    }
+    if (!s_io) {
+        /* The driver toggles CS around every transfer, as Espressif's board
+         * files do. A CS held low across the bus's first mode-3 clock edge
+         * desynchronises the panel for good (seen on the first board run:
+         * init ok, screen black). ST7789 continues a memory write across CS
+         * pauses (MIPI DBI), so rows can still be separate transfers. */
         const esp_lcd_panel_io_spi_config_t io = {
-            .cs_gpio_num = -1,            /* CS held low by us: one continuous write per session */
+            .cs_gpio_num = BOARD_LCD_CS_GPIO,
             .dc_gpio_num = BOARD_LCD_DC_GPIO,
             .spi_mode = 3,
             .pclk_hz = s->spi_hz,
@@ -122,9 +134,9 @@ esp_err_t lcd_init(const lcd_settings_t *s)
             .lcd_cmd_bits = 8,
             .lcd_param_bits = 8,
         };
-        err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io, &s_io);
+        esp_err_t err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io, &s_io);
         if (err != ESP_OK) return err;
-        gpio_set_level(BOARD_LCD_CS_GPIO, 0);
+        s_io_hz = s->spi_hz;
     }
     esp_err_t err = cmd(0x01, NULL, 0);           /* software reset */
     vTaskDelay(pdMS_TO_TICKS(150));

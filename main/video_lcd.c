@@ -14,6 +14,7 @@
  *   Pr <KiB>      capture <KiB> raw samples from the feed (tools/capture_raw.py)
  *   Ps            per-second VSTAT lines on/off
  *   Pt            LCD offset test pattern for 5 s
+ *   Pf <MHz>      LCD SPI clock (re-initialises the panel)   Pk  re-initialise the panel
  *   Po <x> <y>    LCD RAM offsets     Pm <hex>  MADCTL     Pi  inversion on/off
  *   Pl            4:3 letterbox on/off    Pd  OSD on/off
  *   Pp <0..3>     fields drawn: 0 both, 1 first, 2 second   Px <n|l|b> filter
@@ -63,6 +64,7 @@ static bool s_osd = true, s_letterbox;
 static volatile bool s_stats_on = true;
 static volatile int64_t s_pause_until;
 static volatile bool s_reconfig, s_reinit, s_bars;
+static volatile uint32_t s_reinit_hz;
 static uint8_t s_row_copy[W];
 
 /* statistics, reset every second */
@@ -363,7 +365,10 @@ static void video_task(void *arg)
         if (s_reinit) {
             s_reinit = false;
             lcd_settings_t ls = *lcd_settings();
+            if (s_reinit_hz) ls.spi_hz = s_reinit_hz;
+            while (!queue_idle()) vTaskDelay(1);
             (void)lcd_init(&ls);
+            s_bars = true;
             s_next_row = NO_ROW;
         }
         if (s_reconfig) { s_reconfig = false; apply_geometry(); }
@@ -466,6 +471,10 @@ void video_lcd_command(const char *line)
     case 'm': { unsigned m = 0; if (sscanf(line, "%x", &m) == 1) { ls.madctl = (uint8_t)m; (void)lcd_apply(&ls); }
         printf("LCD madctl=0x%02x\n", lcd_settings()->madctl); break; }
     case 'i': ls.invert = !ls.invert; (void)lcd_apply(&ls); printf("LCD invert=%u\n", ls.invert); break;
+    case 'f': { const unsigned mhz = (unsigned)atoi(line);
+        if (mhz < 1u || mhz > 80u) { printf("LCD spi=%lu Hz (Pf <MHz> to change, re-initialises the panel)\n", (unsigned long)lcd_settings()->spi_hz); break; }
+        s_reinit_hz = mhz * 1000000u; s_reinit = true; printf("LCD re-init at %u MHz\n", mhz); break; }
+    case 'k': s_reinit_hz = 0; s_reinit = true; printf("LCD re-init\n"); break;
     case 'l': s_letterbox = !s_letterbox; s_reconfig = true; printf("LETTERBOX %u\n", s_letterbox); break;
     case 'd': s_osd = !s_osd; printf("OSD %u\n", s_osd); break;
     case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
@@ -473,7 +482,7 @@ void video_lcd_command(const char *line)
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
     case 'n': s_synth.noise = (uint8_t)atoi(line); printf("SYNTH noise=%u\n", s_synth.noise); break;
     default:
-        printf("P commands: g grab, r <KiB> raw, s stats, t LCD test, o <x> <y>, m <hex>, i invert, l letterbox, d OSD, "
+        printf("P commands: g grab, r <KiB> raw, s stats, t LCD test, f <MHz> LCD clock, k LCD re-init, o <x> <y>, m <hex>, i invert, l letterbox, d OSD, "
                "p <mask>, x <n|l|b>, n <noise>\n");
     }
 }

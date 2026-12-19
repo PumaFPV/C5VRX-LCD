@@ -25,16 +25,28 @@ def open_port(port):
     s.port = find_port(port)
     s.baudrate = 115200
     s.timeout = 0.5
+    s.write_timeout = 2.0   # a board that is not reading must not hang the tool
     s.dtr = False
     s.rts = False
     s.open()
     return s
 
 
+def hard_reset(ser):
+    """Reset the chip like esptool's hard reset (USB Serial/JTAG keeps the port)."""
+    ser.dtr = False
+    ser.rts = True
+    time.sleep(0.1)
+    ser.rts = False
+
+
 def command(ser, line, until, timeout=30.0, start=None):
     """Send 'P' + line, yield decoded lines until one starts with `until`."""
     ser.reset_input_buffer()
-    ser.write(b"P" + line.encode() + b"\n")
+    try:
+        ser.write(b"P" + line.encode() + b"\n")
+    except serial.SerialTimeoutException:
+        raise SystemExit("board is not reading the console (write timed out): run serial_log.py --reset")
     ser.flush()
     end = time.time() + timeout
     buf = b""

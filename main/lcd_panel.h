@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * Landscape 284 x 240. A field is drawn as one window and a stream of row
- * blocks queued asynchronously; CS is held low for the whole session so the
- * controller sees one continuous memory write. */
+ * blocks queued asynchronously as separate transfers; the controller
+ * continues the memory write across the CS pauses between them. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,7 +21,8 @@ void lcd_default_settings(lcd_settings_t *s);
 esp_err_t lcd_init(const lcd_settings_t *s);
 bool lcd_ready(void);
 const lcd_settings_t *lcd_settings(void);
-/* Apply new orientation/offset/inversion live (SPI clock needs lcd_init). */
+/* Apply new orientation/offset/inversion live (a new SPI clock needs lcd_init,
+ * which re-initialises the panel). */
 esp_err_t lcd_apply(const lcd_settings_t *s);
 
 /* Start a window x0..x0+w-1, y0..y0+h-1 and its memory write. Waits for

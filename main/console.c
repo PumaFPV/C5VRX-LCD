@@ -209,7 +209,7 @@ static void help(void)
            "  S + suite key: bench PHY sensitivity lab with the VTX ON (docs/PHY_SENSITIVITY_LAB.md),\n"
            "  ` reboot to USB download (flashing)\n");
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
-    printf("C5VRX-LCD port: P + line: Pg grab, Pr <KiB> raw capture, Ps stats, Pt LCD test, Po <x> <y> offsets, Pm <hex> MADCTL,\n"
+    printf("C5VRX-LCD port: P + line: Pg grab, Pr <KiB> raw capture, Ps stats, Pt LCD test, Pf <MHz> LCD clock, Pk LCD re-init, Po <x> <y> offsets, Pm <hex> MADCTL,\n"
            "  Pi invert, Pl letterbox, Pd OSD, Pp <mask> fields, Px <n|l|b> filter, Pn <codes> synth noise\n");
 #endif
 }
