@@ -144,7 +144,9 @@ static uint32_t s_lb_starts, s_lb_skips, s_lb_restarts, s_lb_released;
  * that descriptor (suspected: the demod stream repeated ~140 samples every
  * ~0.6 ms, board capture 10). */
 static volatile uint8_t s_lb_mode = 1;
-static uint32_t s_lb_partial, s_lb_eofs;
+static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
+static int s_lb_prev_out_idx = -1;   /* output node index one service tick ago */
+static bool s_lb_linked;             /* descriptors linked since the last (re)start */
 void transport_lb_mode(int mode) { s_lb_mode = (uint8_t)mode; }
 
 static uint64_t lb_head(void)
@@ -208,6 +210,8 @@ static esp_err_t lb_start(void)
     if (active < 0) return ESP_ERR_INVALID_STATE;
     s_lb_next = active;   /* released once RX completes it */
     s_lb_tail = -1;
+    s_lb_prev_out_idx = -1;
+    s_lb_linked = false;
     ++s_lb_starts;
     s_lb_running = true;
     return ESP_OK;
@@ -254,15 +258,25 @@ void transport_demod_service(void)
         s_lb_tail = prev;
         s_lb_next = active;
         s_lb_released += (uint32_t)pending;
-        /* Mode 1: the DMA needs a restart only if it already took the old
-         * tail's NULL next, i.e. it still points at the old tail and has
-         * written that descriptor back (owner 0 = data done). If it moved on
-         * to the new descriptors it follows them by itself. */
-        if (s_lb_mode == 1 && old_tail >= 0 &&
-            AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val == (uint32_t)&s_lb_tx[old_tail] &&
-            s_lb_tx[old_tail].dw0.owner == 0) {
+        (void)old_tail;
+        s_lb_linked = true;
+    }
+    /* Mode 1: restart only a DMA that has really stopped: no output node
+     * completed during the whole last service tick (200 us; a node takes
+     * ~51 us at real time) and the descriptor FSM idle. Then the old tail's
+     * data is long gone and the restart can only fetch its new next. */
+    const uint32_t cur_out = AHB_DMA.channel[s_lb_rx_ch].in.in_dscr_bf0.val;
+    if (s_lb_mode == 1 && s_lb_tail >= 0 && s_lb_prev_out_idx >= 0 &&
+        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
+        const uint32_t base0 = (uint32_t)&s_lb_rx[0];
+        const int o = cur_out >= base0 && cur_out < base0 + sizeof(s_lb_rx) ?
+                      (int)((cur_out - base0) / sizeof(dma_descriptor_t)) : -1;
+        if (o == s_lb_prev_out_idx && s_lb_linked && s_lb_tx[s_lb_tail].dw0.owner == 1) {
+            /* new descriptors linked, the tail not consumed: stopped before them */
+            s_lb_linked = false;
             AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
             ++s_lb_restarts;
+            ++s_lb_stall_restarts;
         }
     }
     /* Mode 0 (first version): parked at the end of the chain, re-read the
@@ -271,7 +285,7 @@ void transport_demod_service(void)
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
         ++s_lb_restarts;
     }
-    const uint32_t cur = AHB_DMA.channel[s_lb_rx_ch].in.in_dscr_bf0.val;
+    const uint32_t cur = cur_out;
     const uint32_t base = (uint32_t)&s_lb_rx[0];
     if (cur >= base && cur < base + sizeof(s_lb_rx)) {
         const int o = (int)((cur - base) / sizeof(dma_descriptor_t));
@@ -292,6 +306,7 @@ void transport_demod_service(void)
             portEXIT_CRITICAL_SAFE(&s_lb_mux);
             s_lb_out_idx = o;
         }
+        s_lb_prev_out_idx = o;
     }
 }
 #endif
@@ -1018,8 +1033,17 @@ void transport_print(void)
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
-    printf("DEMOD_LOOPBACK_FEED mode=%u partial_nodes=%lu eof_nodes=%lu\n", s_lb_mode, (unsigned long)s_lb_partial,
-           (unsigned long)s_lb_eofs);
+    printf("DEMOD_LOOPBACK_FEED mode=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
+           (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
+    if (s_lb_tx_ch >= 0) {
+        const int t = s_lb_tail;
+        printf("DEMOD_LOOPBACK_DMA park=%u bf0=%08lx dscr=%08lx tail=%d tail_addr=%08lx tail_owner=%u tail_next=%08lx tx0=%08lx\n",
+               (unsigned)AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn,
+               (unsigned long)AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val,
+               (unsigned long)AHB_DMA.channel[s_lb_tx_ch].out.out_dscr.val, t,
+               (unsigned long)(t >= 0 ? (uint32_t)&s_lb_tx[t] : 0u), t >= 0 ? (unsigned)s_lb_tx[t].dw0.owner : 9u,
+               (unsigned long)(t >= 0 ? (uint32_t)s_lb_tx[t].next : 0u), (unsigned long)(uint32_t)&s_lb_tx[0]);
+    }
     printf("DEMOD_LOOPBACK running=%u ring=%u starts=%lu released=%lu skips=%lu restarts=%lu out_bytes=%llu tx_ch=%d rx_ch=%d\n",
            s_lb_running, s_demod_ring ? RAW_RING_BYTES : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
            (unsigned long)s_lb_skips, (unsigned long)s_lb_restarts, (unsigned long long)s_lb_out_total, s_lb_tx_ch, s_lb_rx_ch);
