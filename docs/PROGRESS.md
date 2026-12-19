@@ -83,4 +83,7 @@ pads, heap at boot without PSRAM.
 - Letterbox bars were drawn mid-field without reopening the decoder's window, so the rest of
   that field went into the bottom bar and stayed there. Fixed; letterbox (4:3, 284 x 213) is
   now the default.
-- Orientation: still to confirm (the MADCTL 0xE0 trial rebooted into the default 0x60).
+- Orientation confirmed: MADCTL 0x60 (default) is upright with the USB connector at the bottom;
+  0xE0 is mirrored and offset (RAM is 320 lines on that axis). Letterbox bars stay clean.
+- M4 (LCD bring-up, synthetic source) done on the board. The synthetic generator saturates the CPU
+  (busy 99%), so its picture runs at ~13 fps; that is a test-source limit only.
