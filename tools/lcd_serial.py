@@ -1,7 +1,7 @@
 """C5VRX-LCD port: shared serial helper for grab_frame.py / capture_raw.py.
 
 Part of a derivative of C5VRX by Twotoz and the C5VRX contributors. GPL-3.0-only.
-Opens the USB Serial/JTAG console with DTR/RTS low (no reset), sends one
+Opens the USB Serial/JTAG console without touching DTR/RTS, sends one
 'P' command line and yields the reply lines.
 """
 import glob
@@ -21,13 +21,18 @@ def find_port(port=None):
 
 
 def open_port(port):
+    """Open without touching DTR/RTS.
+
+    Setting both low around the open (the old code) made the USB Serial/JTAG
+    reset logic see a DTR/RTS sequence that left the chip stopped (frozen
+    screen, no output, console not read) on the SensairShuttle; a plain open,
+    as serial_log.py --wait does, leaves the running firmware alone.
+    """
     s = serial.Serial()
     s.port = find_port(port)
     s.baudrate = 115200
     s.timeout = 0.5
     s.write_timeout = 2.0   # a board that is not reading must not hang the tool
-    s.dtr = False
-    s.rts = False
     s.open()
     return s
 
