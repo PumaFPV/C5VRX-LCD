@@ -74,6 +74,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--width")) { cfg.width = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--height")) { cfg.height = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--crop")) { cfg.hcrop_permille = (uint16_t)atoi(v); ++i; }
+        else if (!strcmp(a, "--acq-budget")) { cfg.acq_budget = (uint32_t)atoi(v); ++i; }
         else if (!strcmp(a, "--filter")) {
             cfg.filter = !strcmp(v, "nearest") ? CVBS_FILTER_NEAREST : !strcmp(v, "box") ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR; ++i;
         } else if (!strcmp(a, "--std")) {

@@ -452,7 +452,7 @@ esp_err_t video_lcd_start(video_source_t src)
     if (err != ESP_OK) return err;
     if (cvbs_decoder_size() > sizeof(s_dec_mem)) return ESP_ERR_NO_MEM;
     s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
-                            .hcrop_permille = 0, .field_mask = 1};
+                            .hcrop_permille = 0, .field_mask = 1, .acq_budget = 1024};
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
     cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
     apply_geometry();
@@ -463,7 +463,10 @@ esp_err_t video_lcd_start(video_source_t src)
         s_synth_feed.ring = s_synth_ring;
         s_synth_t0 = esp_timer_get_time();
     }
-    if (xTaskCreate(video_task, "video", 4096, NULL, 4, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
+    /* Priority 2: below the receiver's control and gain tasks (3, 4). The
+     * loopback is paced from the esp_timer task, so a late decoder only
+     * drops lines; it must never starve the receiver. */
+    if (xTaskCreate(video_task, "video", 4096, NULL, 2, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
     esp_timer_handle_t t;
     err = esp_timer_create(&ta, &t);

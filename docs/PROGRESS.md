@@ -103,3 +103,12 @@ pads, heap at boot without PSRAM.
   129 KB static. PSRAM-off build: 22 KB static left, the demod ring does not fit (receiver runs,
   no LCD video, logged). Needs a compact LCD UI buffer later.
 - Status: `T` prints a DEMOD_LOOPBACK line (released descriptors, skips, restarts, bytes out).
+
+## 2026-12-19: first live run
+
+- Loopback ran (11,942 descriptors released, 0 skips, ~19.6 MB of demod output in the first
+  seconds), no reboot. The decoder never locked (receiver on A1 5865, VTX channel unknown) and its
+  sync search used 96% CPU at priority 4, starving the receiver's tasks (task WDT warnings).
+- Fix: `acq_budget` (1024 samples per call while searching; the ring-lap logic jumps ahead), host
+  check: lock still within 7 ms on clean and noisy captures. Video task priority 4 -> 2 (below
+  the receiver's control/gain tasks); the loopback pacing stays in the esp_timer task.

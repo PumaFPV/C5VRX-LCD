@@ -626,7 +626,14 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             }
             const uint64_t before = d->scan;
             const cvbs_lock_t l0 = d->lock;
-            acquire(d, head);
+            /* (A level measurement first needs two lines at once.) */
+            const uint64_t allow = d->cfg.acq_budget + (d->have_levels ? 0u : 2600u);
+            const uint64_t lim = d->cfg.acq_budget && head > d->scan + allow ? d->scan + allow : head;
+            acquire(d, lim);
+#ifdef CVBS_DEBUG
+            fprintf(stderr, "acq head=%llu scan=%llu lim=%llu lv=%d b=%u lock=%d\n", (unsigned long long)head, (unsigned long long)d->scan, (unsigned long long)lim, d->have_levels, d->cfg.acq_budget, d->lock);
+#endif
+            if (lim < head && d->lock == CVBS_UNLOCKED) break;   /* budget spent */
             if (d->lock == l0 && d->scan == before) break;
             if (d->lock == CVBS_UNLOCKED && d->scan + 2u > head) break;
             continue;
