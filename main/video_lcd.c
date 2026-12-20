@@ -36,13 +36,14 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "menu_raster.h"
 #include "rf.h"
 
 #define W BOARD_LCD_W
 #define H BOARD_LCD_H
 #define BLOCK_ROWS 4u
-#define BLOCKS 3u
+#define BLOCKS 6u
 #define TICK_US 200
 #define LETTERBOX_H 213u
 #define SYNTH_RING (32u * 1024u)
@@ -230,17 +231,66 @@ static void make_lut(void)
     }
 }
 
+/* LCD sender task. esp_lcd's tx_color acquires the SPI bus for every call,
+ * which waits until the previous block has gone out (~300 us for 4 rows at
+ * 60 MHz): done in the video task, every drawn row cost ~70 us, more than a
+ * video line, and the decoder lost ~140 lines per drawn field (board runs
+ * 24/25). The video task now only queues windows and blocks; this task does
+ * the waiting. A full queue or a busy block drops rows, never video lines. */
+typedef struct { uint8_t kind, blk; uint16_t y, h; uint32_t bytes; } lcd_item_t;
+enum { LCD_ITEM_WINDOW, LCD_ITEM_DATA };
+static QueueHandle_t s_lcdq;
+static volatile uint32_t s_items_in, s_items_done;
+static volatile bool s_blk_pending[BLOCKS];
+
+static bool block_free(unsigned b)
+{
+    return !s_blk_pending[b] && (int32_t)(lcd_blocks_done() - s_ticket[b]) >= 0;
+}
+
 static bool queue_idle(void)
 {
-    const uint32_t last = s_ticket[(s_cur + BLOCKS - 1u) % BLOCKS];
-    return (int32_t)(lcd_blocks_done() - last) >= 0 && (int32_t)(lcd_blocks_done() - s_ticket[s_cur]) >= 0;
+    if (s_items_in != s_items_done) return false;
+    for (unsigned b = 0; b < BLOCKS; ++b)
+        if (!block_free(b)) return false;
+    return true;
+}
+
+static bool lcd_push(const lcd_item_t *it)
+{
+    if (!s_lcdq) return false;
+    ++s_items_in;
+    if (xQueueSend(s_lcdq, it, 0) != pdTRUE) { --s_items_in; return false; }
+    return true;
+}
+
+static void lcd_task(void *arg)
+{
+    (void)arg;
+    lcd_item_t it;
+    for (;;) {
+        if (xQueueReceive(s_lcdq, &it, portMAX_DELAY) != pdTRUE) continue;
+        if (it.kind == LCD_ITEM_WINDOW) {
+            (void)lcd_window(0, it.y, W, it.h);
+        } else {
+            const uint32_t t = lcd_queue(s_block[it.blk], it.bytes);
+            if (t) s_ticket[it.blk] = t;
+            s_blk_pending[it.blk] = false;
+        }
+        ++s_items_done;
+    }
 }
 
 static void flush_block(void)
 {
     if (!s_rows_in_block) return;
-    const uint32_t t = lcd_queue(s_block[s_cur], s_rows_in_block * W * 2u);
-    if (t) s_ticket[s_cur] = t;
+    s_blk_pending[s_cur] = true;
+    const lcd_item_t it = {.kind = LCD_ITEM_DATA, .blk = (uint8_t)s_cur, .bytes = s_rows_in_block * W * 2u};
+    if (!lcd_push(&it)) {
+        s_blk_pending[s_cur] = false;
+        ++s_st.drops;
+        s_next_row = NO_ROW;   /* the window lost its rows: reopen */
+    }
     s_cur = (s_cur + 1u) % BLOCKS;
     s_rows_in_block = 0;
 }
@@ -254,16 +304,16 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
     if (s_ui_active || !lcd_ready() || esp_timer_get_time() < s_pause_until) return;
     if (row != s_next_row) {
         flush_block();
-        /* A new window needs an idle SPI queue: tx_param waits for it, and
-         * the decoder must not wait. Normally true at field start. */
-        if (!queue_idle() || lcd_window(0, (uint16_t)(s_y0 + row), W, (uint16_t)(s_h - row)) != ESP_OK) {
+        /* The window is opened by the LCD task, in order with the blocks. */
+        const lcd_item_t it = {.kind = LCD_ITEM_WINDOW, .y = (uint16_t)(s_y0 + row), .h = (uint16_t)(s_h - row)};
+        if (!lcd_push(&it)) {
             ++s_st.drops;
             s_next_row = NO_ROW;
             return;
         }
         s_next_row = row;
     }
-    if (s_rows_in_block == 0 && (int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) {
+    if (s_rows_in_block == 0 && !block_free(s_cur)) {
         /* The block is still being sent: drop, and reopen the window later. */
         ++s_st.drops;
         s_next_row = NO_ROW;
@@ -333,7 +383,7 @@ static void draw_ui(void)
             dst[x] = s_lut[g < 0 ? 0 : g > 255 ? 255 : g];
         }
         for (unsigned k = 1; k < 4u; ++k) memcpy(dst + k * W, dst, W * 2u);
-        while ((int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) vTaskDelay(1);
+        while (!block_free(s_cur)) vTaskDelay(1);
         s_rows_in_block = 4u;
         flush_block();
     }
@@ -434,7 +484,7 @@ static void no_signal_service(void)
     if (lcd_window(0, (uint16_t)s_y0, W, (uint16_t)s_h) != ESP_OK) return;
     uint8_t g[W];
     for (unsigned r = 0; r < s_h; r += BLOCK_ROWS) {
-        while ((int32_t)(lcd_blocks_done() - s_ticket[s_cur]) < 0) vTaskDelay(1);
+        while (!block_free(s_cur)) vTaskDelay(1);
         uint16_t *dst = s_block[s_cur];
         const unsigned n = s_h - r < BLOCK_ROWS ? s_h - r : BLOCK_ROWS;
         for (unsigned k = 0; k < n; ++k) {
@@ -560,7 +610,7 @@ esp_err_t video_lcd_start(video_source_t src)
         return ESP_ERR_NO_MEM;
     }
     s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
-                            .hcrop_permille = 0, .field_mask = 1, .frame_div = 2, .acq_budget = 1024,
+                            .hcrop_permille = 0, .field_mask = 1, .frame_div = 1, .acq_budget = 1024,
                             .cycles = lcd_cycles};
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
     cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
@@ -581,6 +631,9 @@ esp_err_t video_lcd_start(video_source_t src)
      * decoder blocks whenever it has caught up, and the 20 ms guard in the
      * loop yields to the lower tasks if it ever cannot. (Board run 3: at
      * priority 2 the video task got 10% of the CPU and max_us 35 ms.) */
+    if (!s_lcdq) s_lcdq = xQueueCreate(2u * BLOCKS + 4u, sizeof(lcd_item_t));
+    static TaskHandle_t lcd_th;
+    if (!s_lcdq || (!lcd_th && xTaskCreate(lcd_task, "lcd", 3072, NULL, 5, &lcd_th) != pdPASS)) return ESP_ERR_NO_MEM;
     if (xTaskCreate(video_task, "video", 4096, NULL, 4, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
     esp_timer_handle_t t;

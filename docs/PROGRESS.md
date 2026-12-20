@@ -277,3 +277,14 @@ pads, heap at boot without PSRAM.
   The decoder cannot do every line plus 30 rows-fields/s; lost lines tear the picture.
 - cfg.frame_div: draw every Nth wanted field, coast the others on the flywheel like the undrawn
   parity. Board default 2 (<= 15 fps), `Pv <1..4>` switches live. Host suite unchanged (default 0).
+
+## 2026-12-20: run 25, the decoder waited on the SPI bus
+
+- Pv 1/2/3 looked the same to the user ("more fps is better"). Lost lines scaled with drawn fields
+  (~140 per drawn field) while the decoder CPU fell to ~20 %: not CPU. emit_row (incl. the row
+  callback) cost ~17k cycles = ~70 us per drawn row, more than a 63.5 us line.
+- Cause: esp_lcd's SPI tx_color calls spi_device_acquire_bus for every block, which waits for the
+  previous queued block to finish (~300 us per 4-row block at 60 MHz). The video task blocked there.
+- Change: an LCD sender task (priority 5) takes window/data items from a queue; the video task
+  never touches the SPI for video rows; 6 row blocks; a full queue or busy block drops LCD rows
+  (lcd_drop), never video lines. frame_div default back to 1 (Pv still switches).
