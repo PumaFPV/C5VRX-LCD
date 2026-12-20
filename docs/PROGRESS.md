@@ -355,3 +355,4 @@ pads, heap at boot without PSRAM.
   kept it (sync 90 %+). So the panel state gets lost after boot (likely a corrupted command byte).
   The LCD task now re-sends sleep out / normal mode / format / MADCTL / invert / display on every
   2 s at a window boundary.
+- Run 42: refresh did not help (black after the start screen, odd mostly-white frames later). DMA priority off by default again; to be switched on live.

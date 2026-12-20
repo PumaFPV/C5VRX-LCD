@@ -187,7 +187,7 @@ static void lb_apply_burst(void)
  * (9 vs 5) raised PARLIO RX FIFO overflows from ~4/s to ~20/s and the
  * receiver dropped out. Order now: radio RX 9 > loopback TX/RX 5 > rest
  * (LCD SPI TX) 5, see below. Pa 0: all 0 (hardware default). */
-static volatile uint8_t s_lb_prio = 1;
+static volatile uint8_t s_lb_prio = 0;   /* run 42: on from boot, the panel went black after the start screen; Pa 1 later was fine (run 41) */
 static void lb_apply_priority(void)
 {
     const int nch = (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0]));
