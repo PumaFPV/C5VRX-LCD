@@ -619,7 +619,11 @@ static unsigned process_line(cvbs_decoder_t *d)
     if (found) d->hop_valid = false;
     /* Wide search on the 2nd and 3rd missed line, then every 8th (a long
      * dropout must not cost ~400 reads a line). */
-    if (!found && (d->outliers >= 2u || d->consec_miss == 1u || d->consec_miss == 2u ||
+    /* Not in the vertical interval: equalising and broad pulses there are not
+     * line syncs (run 45: ~35 re-phases/s, one or more per field, with the
+     * stream clean; the picture jumped). */
+    const bool in_vi = d->k >= 0 && (d->k < 12 || d->k >= (int32_t)d->t->lines_f[d->parity] - 4);
+    if (!found && !in_vi && (d->outliers >= 2u || d->consec_miss == 1u || d->consec_miss == 2u ||
                    (d->consec_miss > 2u && (d->consec_miss & 7u) == 0u))) {
         /* Second line in a row without the sync where the flywheel expects
          * it: look wide. A clean edge there is the new phase: take it whole. */
