@@ -260,3 +260,12 @@ pads, heap at boot without PSRAM.
 - LCD SPI default 80 MHz (user request; clean in the bring-up test). Decoder per-part cycle
   counters (cyc_acq/edge/emit in VSTAT) to find the cost. firmware/shuttle_run19 rebuilt from
   97dd6e47 for an A/B comparison.
+
+## 2026-12-20: run 23 / A-B, 80 MHz LCD stalls the video
+
+- Run-19 firmware: fine at 60 MHz, fps 0 right after `Pf 80`; the latest at 80 MHz: fps 1-5. The
+  receiver's own FIELD_TRACE sync stayed 90-100 %: not RF. The LCD pipeline stalls at 80 MHz (the
+  bring-up test only showed a still pattern). Back to 60 MHz.
+- Cycle counters (at the stalled 80 MHz): find_edge 9-22 % of the CPU, emit_row 1-6 %, acquire ~0.
+  find_edge now reads with 32-bit offsets; the +-192 wide search runs on the 2nd/3rd missed line and
+  then every 8th (not every missed line).

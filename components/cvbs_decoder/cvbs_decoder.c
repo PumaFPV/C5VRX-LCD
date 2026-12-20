@@ -361,7 +361,12 @@ static int32_t find_edge_impl(cvbs_decoder_t *d, uint64_t c, int w)
     uint8_t buf[MAX_SEARCH];
     const int n = 2 * w + 2 * STEP_H + 1;
     const uint64_t base = c - (uint64_t)(w + STEP_H);
-    for (int i = 0; i < n; ++i) buf[i] = rd(d, base + (uint64_t)i);
+    {
+        /* 32-bit offsets (64-bit index math per sample was the cost) */
+        const uint8_t *ring = d->ring;
+        const uint32_t mask = d->mask, st = d->stride, b32 = (uint32_t)base;
+        for (int i = 0; i < n; ++i) buf[i] = ring[((b32 + (uint32_t)i) & mask) * st];
+    }
     d->st.reads += (uint64_t)n;
     /* S(t) = pre(t) - post(t), pre = sum(x[t-h..t-1]), post = sum(x[t..t+h-1]).
      * Only a step from above the slicer down to the sync level counts: the
@@ -568,7 +573,10 @@ static unsigned process_line(cvbs_decoder_t *d)
         d->outliers = 0;
     }
     if (found) d->hop_valid = false;
-    if (!found && (d->consec_miss >= 1u || d->outliers >= 2u)) {
+    /* Wide search on the 2nd and 3rd missed line, then every 8th (a long
+     * dropout must not cost ~400 reads a line). */
+    if (!found && (d->outliers >= 2u || d->consec_miss == 1u || d->consec_miss == 2u ||
+                   (d->consec_miss > 2u && (d->consec_miss & 7u) == 0u))) {
         /* Second line in a row without the sync where the flywheel expects
          * it: look wide. A clean edge there is the new phase: take it whole. */
         const int32_t e2 = find_edge(d, c, W_HOP);
