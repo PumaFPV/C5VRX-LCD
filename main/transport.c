@@ -186,14 +186,25 @@ static void lb_apply_burst(void)
  * the loopback fell to 8 of 9 nodes behind the radio and lapped it (broken
  * line sync). Arbitration priority: loopback highest, the radio's RX
  * channels next, everything else (the LCD's SPI TX) stays at 0. */
+/* Off by default: run 33 (on at boot) showed no picture and an empty log.
+ * Pa 1 turns it on live, Pa 0 restores all channels to 0. */
+static volatile uint8_t s_lb_prio;
 static void lb_apply_priority(void)
 {
+    if (!s_lb_prio) {
+        for (int k = 0; k < (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0])); ++k) {
+            AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 0u;
+            AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 0u;
+        }
+        return;
+    }
     for (int k = 0; k < (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0])); ++k) {
         if (k != s_lb_rx_ch) AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
     }
     if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 9u;
     if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 9u;
 }
+void transport_lb_priority(int on) { s_lb_prio = on ? 1u : 0u; lb_apply_priority(); }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
 static uint32_t s_lb_partial_hist[5];      /* short node lengths: 0, <512, <1024, <1536, <2048 */

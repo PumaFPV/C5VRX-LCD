@@ -334,3 +334,4 @@ pads, heap at boot without PSRAM.
 - Run 32 (Pf 80): lcd_drop 0, LCD task 1 %, but decoder sync 35 % (receiver's own 89 %): SPI DMA
   bandwidth pushed the loopback into lapping the radio ring.
 - GDMA arbitration priority: loopback 9, other RX channels 5, the rest (LCD SPI TX) 0.
+- Run 33 (priority on at boot): no picture, empty log. Priority now off by default; Pa 1 / Pa 0 live.
