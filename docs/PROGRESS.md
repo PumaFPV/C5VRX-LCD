@@ -251,3 +251,12 @@ pads, heap at boot without PSRAM.
   The 64 KiB ring doubled the catch-up. Now an acquisition that lags > 8192 samples (and has no
   edge chain in progress) restarts 4096 samples behind the head. Host suite passes, also with
   --acq-budget 1024 --chunk 4000 (board-like).
+
+## 2026-12-20: run 22, acquisition fix: on par with run 19
+
+- fps 21-30, sync 70-82 %, lost ~3000-4000 lines/s, relocks ~1/s, lcd_drop ~200/s (60 MHz).
+  User: "pretty good, not sure it is better than 19". TASKCPU: IDLE 1.3 %: the CPU is saturated
+  (video 48, gain 24, control 12, esp_timer 11 %); the lost lines are the decoder running out of CPU.
+- LCD SPI default 80 MHz (user request; clean in the bring-up test). Decoder per-part cycle
+  counters (cyc_acq/edge/emit in VSTAT) to find the cost. firmware/shuttle_run19 rebuilt from
+  97dd6e47 for an A/B comparison.

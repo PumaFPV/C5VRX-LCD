@@ -54,6 +54,7 @@ typedef struct {
      * much to run at 20 MS/s; a lock needs only a few consecutive lines,
      * and the ring-lap logic jumps the scan forward when it falls behind. */
     uint32_t acq_budget;
+    uint32_t (*cycles)(void);   /* optional cycle counter: per-part CPU in stats (cyc_*) */
 } cvbs_config_t;
 
 /* Per-field quality, also kept as running totals in cvbs_stats_t. */
@@ -75,6 +76,7 @@ typedef struct {
 
 typedef struct {
     uint64_t samples;        /* input samples consumed (skipped included) */
+    uint64_t cyc_acq, cyc_edge, cyc_emit;   /* cycles in acquire, find_edge, emit_row (cfg.cycles) */
     uint64_t reads;          /* samples actually read */
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
     uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */

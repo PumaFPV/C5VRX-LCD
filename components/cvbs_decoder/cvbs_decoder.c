@@ -297,7 +297,7 @@ static bool chain_edge(cvbs_decoder_t *d, uint64_t e, int64_t *period_q8)
 /* Scan [d->scan, head) in sample pairs. The slicer sees the average of the
  * last two pairs (four samples) and a low run tolerates a two-pair gap, so
  * noise does not split the sync pulses. */
-static void acquire(cvbs_decoder_t *d, uint64_t head)
+static void acquire_impl(cvbs_decoder_t *d, uint64_t head)
 {
     if (!d->have_levels) {
         if (head < d->scan + 2600u) return;
@@ -344,12 +344,19 @@ static void acquire(cvbs_decoder_t *d, uint64_t head)
     d->st.samples += s - d->scan;
     d->scan = s;
 }
+static void acquire(cvbs_decoder_t *d, uint64_t head)
+{
+    if (!d->cfg.cycles) { acquire_impl(d, head); return; }
+    const uint32_t t0 = d->cfg.cycles();
+    acquire_impl(d, head);
+    d->st.cyc_acq += d->cfg.cycles() - t0;
+}
 
 /* ---------------- locked line processing ---------------- */
 
 /* Find the falling sync edge in [c - w, c + w] (c = integer prediction).
  * Returns the edge position in Q8 relative to c, or INT32_MIN if none. */
-static int32_t find_edge(cvbs_decoder_t *d, uint64_t c, int w)
+static int32_t find_edge_impl(cvbs_decoder_t *d, uint64_t c, int w)
 {
     uint8_t buf[MAX_SEARCH];
     const int n = 2 * w + 2 * STEP_H + 1;
@@ -395,6 +402,14 @@ static int32_t find_edge(cvbs_decoder_t *d, uint64_t c, int w)
     /* Edge at buffer index bt (first low sample) minus half a sample. */
     return (int32_t)(((bt - STEP_H - w) << 8) + frac_q8 - 128);
 }
+static int32_t find_edge(cvbs_decoder_t *d, uint64_t c, int w)
+{
+    if (!d->cfg.cycles) return find_edge_impl(d, c, w);
+    const uint32_t t0 = d->cfg.cycles();
+    const int32_t r = find_edge_impl(d, c, w);
+    d->st.cyc_edge += d->cfg.cycles() - t0;
+    return r;
+}
 
 static int avg_n(cvbs_decoder_t *d, uint64_t at, unsigned n, unsigned step)
 {
@@ -414,7 +429,7 @@ static uint8_t broad_probe(cvbs_decoder_t *d, uint64_t at, int32_t th_q8)
     return low * 3u >= BROAD_N * 2u;
 }
 
-static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
+static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
 {
     const uint64_t base = start_q8 >> 8;
     uint32_t x = (uint32_t)((start_q8 & 255u) << 8) + ((uint32_t)d->t->active_start << 16) + d->crop_q16;
@@ -474,6 +489,13 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
 #undef RDO
     ++d->fi.rows_out;
     if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
+}
+static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
+{
+    if (!d->cfg.cycles) { emit_row_impl(d, start_q8, row); return; }
+    const uint32_t t0 = d->cfg.cycles();
+    emit_row_impl(d, start_q8, row);
+    d->st.cyc_emit += d->cfg.cycles() - t0;
 }
 
 /* Map active line i (0..active_lines-1) onto rows; emit every row whose
