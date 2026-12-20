@@ -176,6 +176,8 @@ static void lb_apply_burst(void)
 }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
+static uint32_t s_lb_partial_hist[5];      /* short node lengths: 0, <512, <1024, <1536, <2048 */
+static uint16_t s_lb_partial_last[8];
 static int s_lb_prev_out_idx = -1;   /* output node index one service tick ago */
 static bool s_lb_linked;             /* descriptors linked since the last (re)start */
 void transport_lb_mode(int mode) { s_lb_mode = (uint8_t)mode; }
@@ -300,12 +302,16 @@ void transport_demod_service(void)
             if (lag > s_lb_lag_max) s_lb_lag_max = lag;
         }
     }
-    int pending = (active - s_lb_next + n) % n;
+    /* Release only up to the node before the active one: the GDMA may have
+     * fetched descriptor x while still writing x-1 (one node = ~100 us of
+     * latency for certainty). */
+    const int done = (active - 1 + n) % n;
+    int pending = (done - s_lb_next + n) % n;
     if (pending > n - 3) {
         /* Released too late (the oldest completed descriptors are about to
          * be overwritten): continue from the newest two. Picture glitch. */
         ++s_lb_skips;
-        s_lb_next = (active - 2 + n) % n;
+        s_lb_next = (done - 2 + n) % n;
         pending = 2;
     }
     if (pending) {
@@ -334,7 +340,7 @@ void transport_demod_service(void)
             __asm__ __volatile__("fence rw, rw" ::: "memory");
         }
         s_lb_tail = prev;
-        s_lb_next = active;
+        s_lb_next = done;
         s_lb_released += (uint32_t)pending;
         (void)old_tail;
         s_lb_linked = true;
@@ -374,45 +380,49 @@ void transport_demod_service(void)
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
         ++s_lb_restarts;
     }
-    const uint32_t cur = cur_out;
-    const uint32_t base = (uint32_t)&s_lb_rx[0];
-    if (cur >= base && cur < base + sizeof(s_lb_rx)) {
-        const int o = (int)((cur - base) / sizeof(dma_descriptor_t));
-        const int adv = (o - s_lb_out_idx + (int)LB_NODES) % (int)LB_NODES;
-        ++s_lb_adv_hist[adv < 8 ? 0 : adv < 12 ? 1 : adv < 15 ? 2 : 3];
-        /* Owner bits: the DMA clears them as it completes nodes (we set them
-         * again below): counts nodes independently of the bf0 position. */
-        for (unsigned m = 0; m < LB_NODES; ++m)
-            if (!s_lb_rx[m].dw0.owner) { ++s_lb_owner_nodes; s_lb_rx[m].dw0.owner = 1; }
-        if (adv) {
-            /* Output nodes the DMA closed short or with EOF (the stale rest of
-             * a short node would be read as samples). */
-            for (int j = 0; j < adv; ++j) {
-                dma_descriptor_t *rd = &s_lb_rx[(s_lb_out_idx + j) % (int)LB_NODES];
-                if (rd->dw0.length != LB_NODE) {
-                    ++s_lb_partial;
-                    if (!s_lb_report_holes) goto no_hole;
-                    const uint64_t start = s_lb_out_total + (uint64_t)j * LB_NODE;
-                    const uint64_t at = (start + rd->dw0.length + 1u) / 2u, end = (start + LB_NODE) / 2u;
-                    if (end > at) {
-                        portENTER_CRITICAL_SAFE(&s_lb_mux);
-                        s_lb_hole_at[s_lb_hole_n % LB_HOLES] = at;
-                        s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(end - at);
-                        ++s_lb_hole_n;
-                        portEXIT_CRITICAL_SAFE(&s_lb_mux);
-                    }
+    /* Output nodes: the DMA clears a node's owner bit when it has written it
+     * back complete (length valid). Walk those in order; bf0 alone also
+     * counted a node still being written (descriptor prefetch). */
+    unsigned adv = 0;
+    int idx = s_lb_out_idx;
+    while (adv < LB_NODES && s_lb_rx[idx].dw0.owner == 0) {
+        dma_descriptor_t *rd = &s_lb_rx[idx];
+        const unsigned len = rd->dw0.length;
+        if (len != LB_NODE) {
+            ++s_lb_partial;
+            ++s_lb_partial_hist[len == 0 ? 0 : len < 512 ? 1 : len < 1024 ? 2 : len < 1536 ? 3 : 4];
+            s_lb_partial_last[s_lb_partial % 8u] = (uint16_t)len;
+            if (s_lb_report_holes) {
+                const uint64_t start = s_lb_out_total + (uint64_t)adv * LB_NODE;
+                const uint64_t at = (start + len + 1u) / 2u, end = (start + LB_NODE) / 2u;
+                if (end > at) {
+                    portENTER_CRITICAL_SAFE(&s_lb_mux);
+                    s_lb_hole_at[s_lb_hole_n % LB_HOLES] = at;
+                    s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(end - at);
+                    ++s_lb_hole_n;
+                    portEXIT_CRITICAL_SAFE(&s_lb_mux);
                 }
-            no_hole:
-                if (rd->dw0.suc_eof) ++s_lb_eofs;
-                rd->dw0.length = 0;
-                rd->dw0.suc_eof = 0;
             }
-            portENTER_CRITICAL_SAFE(&s_lb_mux);
-            s_lb_out_total += (uint64_t)adv * LB_NODE;
-            portEXIT_CRITICAL_SAFE(&s_lb_mux);
-            s_lb_out_idx = o;
         }
-        s_lb_prev_out_idx = o;
+        if (rd->dw0.suc_eof) ++s_lb_eofs;
+        rd->dw0.length = 0;
+        rd->dw0.suc_eof = 0;
+        rd->dw0.owner = 1;
+        idx = (idx + 1) % (int)LB_NODES;
+        ++adv;
+    }
+    ++s_lb_adv_hist[adv < 8 ? 0 : adv < 12 ? 1 : adv < 15 ? 2 : 3];
+    if (adv) {
+        s_lb_owner_nodes += adv;
+        portENTER_CRITICAL_SAFE(&s_lb_mux);
+        s_lb_out_total += (uint64_t)adv * LB_NODE;
+        portEXIT_CRITICAL_SAFE(&s_lb_mux);
+        s_lb_out_idx = idx;
+    }
+    {
+        const uint32_t base = (uint32_t)&s_lb_rx[0];
+        if (cur_out >= base && cur_out < base + sizeof(s_lb_rx))
+            s_lb_prev_out_idx = (int)((cur_out - base) / sizeof(dma_descriptor_t));
     }
 }
 #endif
@@ -1144,6 +1154,11 @@ void transport_print(void)
            (unsigned long)(s_lb_rx_ch >= 0 ? AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.val : 0u));
     printf("DEMOD_LOOPBACK_FEED mode=%u holes=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
            s_lb_report_holes, (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
+    printf("DEMOD_LOOPBACK_PARTIAL hist_len0/<512/<1024/<1536/<2048=%lu/%lu/%lu/%lu/%lu last=%u,%u,%u,%u,%u,%u,%u,%u\n",
+           (unsigned long)s_lb_partial_hist[0], (unsigned long)s_lb_partial_hist[1], (unsigned long)s_lb_partial_hist[2],
+           (unsigned long)s_lb_partial_hist[3], (unsigned long)s_lb_partial_hist[4],
+           s_lb_partial_last[0], s_lb_partial_last[1], s_lb_partial_last[2], s_lb_partial_last[3],
+           s_lb_partial_last[4], s_lb_partial_last[5], s_lb_partial_last[6], s_lb_partial_last[7]);
     printf("DEMOD_LOOPBACK_LAG n=%d max=%lu hist=", s_rx_node_count, (unsigned long)s_lb_lag_max);
     for (int i = 0; i < s_rx_node_count && i <= MAX_RING_DESCRIPTORS; ++i) printf("%s%lu", i ? "/" : "", (unsigned long)s_lb_lag_hist[i]);
     printf(" (TX node behind RX active node, per service call)\n");

@@ -193,3 +193,14 @@ pads, heap at boot without PSRAM.
   ring laps mod the line). Not exact repeats (the demod is stateful). Hypothesis: the BitScrambler
   sometimes trails RX by a whole lap and reads overwritten nodes. Instrumented: DEMOD_LOOPBACK_LAG
   (TX node behind RX node per service call), RX node lengths, Pz decoder pause (bus-load test).
+
+## 2026-12-20: run 16, lag is fine; output head now from owner bits
+
+- DEMOD_LOOPBACK_LAG: TX trails RX by 4-5 input nodes (max 7 of 9): the BitScrambler does not lap
+  the input ring. RX nodes are 6 x 4092 + 2 x 2062 + 4092 bytes. Pz (decoder paused) changes nothing.
+- First seconds after a reboot (run 15 after a WDT reset) showed sync 90 %, later ~50 %.
+- Ph 1 hung the decoder (task WDT in process_line): holes stay off.
+- Change: the output head advanced from in_dscr_bf0 (the descriptor already *fetched*), which can
+  run one node ahead of the node being written: the decoder could read a node's stale tail. Now
+  nodes count only when their owner bit is cleared (written back complete), in order; partial
+  lengths get a histogram. Input release keeps one node of margin behind the active RX node.
