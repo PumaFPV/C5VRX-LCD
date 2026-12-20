@@ -150,6 +150,11 @@ static uint32_t s_lb_adv_hist[4];         /* output nodes per service call: <8, 
 static uint32_t s_lb_owner_nodes;         /* output nodes seen complete by their owner bit */
 static int64_t s_lb_last_us;
 static uint32_t s_lb_max_gap_us;          /* longest time between two service calls */
+/* TX lag behind RX in input nodes (run 15: the stream phase walks in steps of
+ * one input-ring lap, +-139 samples per line: is the BitScrambler reading
+ * nodes RX has already overwritten?). Index = (active - tx) mod n. */
+static uint32_t s_lb_lag_hist[MAX_RING_DESCRIPTORS + 1];
+static uint32_t s_lb_lag_max;
 void transport_lb_holes(int on) { s_lb_report_holes = on != 0; }
 /* GDMA burst for the two loopback channels (Pb): 0 single, 1 incr4, 2 incr8,
  * 3 incr16 (+ descriptor bursts when > 0). The IDF loopback driver leaves
@@ -283,6 +288,18 @@ void transport_demod_service(void)
     const int n = s_rx_node_count;
     const int active = ring_node_index(rx_active_addr());
     if (active < 0) return;
+    if (s_lb_tail >= 0) {
+        const uint32_t txd = AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val;
+        const uint32_t b0 = (uint32_t)&s_lb_tx[0];
+        if (txd >= b0 && txd < b0 + (uint32_t)n * sizeof(dma_descriptor_t)) {
+            const int t = (int)((txd - b0) / sizeof(dma_descriptor_t));
+            /* parked at the tail = caught up (lag 0) */
+            const bool idle = AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn && t == s_lb_tail;
+            const uint32_t lag = idle ? 0u : (uint32_t)((active - t + n) % n);
+            ++s_lb_lag_hist[lag];
+            if (lag > s_lb_lag_max) s_lb_lag_max = lag;
+        }
+    }
     int pending = (active - s_lb_next + n) % n;
     if (pending > n - 3) {
         /* Released too late (the oldest completed descriptors are about to
@@ -1127,6 +1144,11 @@ void transport_print(void)
            (unsigned long)(s_lb_rx_ch >= 0 ? AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.val : 0u));
     printf("DEMOD_LOOPBACK_FEED mode=%u holes=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
            s_lb_report_holes, (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
+    printf("DEMOD_LOOPBACK_LAG n=%d max=%lu hist=", s_rx_node_count, (unsigned long)s_lb_lag_max);
+    for (int i = 0; i < s_rx_node_count && i <= MAX_RING_DESCRIPTORS; ++i) printf("%s%lu", i ? "/" : "", (unsigned long)s_lb_lag_hist[i]);
+    printf(" (TX node behind RX active node, per service call)\n");
+    for (int k = 0; k < s_rx_node_count; ++k) printf("%s%u", k ? "," : "RX_NODES len=", (unsigned)s_rx_nodes[k].length);
+    printf("\n");
     printf("DEMOD_LOOPBACK_RATE in_bytes=%llu out_bytes=%llu owner_nodes=%lu (x2048=%llu) adv_hist=%lu/%lu/%lu/%lu "
            "max_service_gap_us=%lu\n", (unsigned long long)s_lb_in_bytes, (unsigned long long)s_lb_out_total,
            (unsigned long)s_lb_owner_nodes, (unsigned long long)s_lb_owner_nodes * LB_NODE,

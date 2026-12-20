@@ -185,3 +185,11 @@ pads, heap at boot without PSRAM.
 - Likely cause: the IDF loopback driver leaves both GDMA channels at single-beat transfers (the
   receiver's PARLIO channels use 32-byte bursts). Now incr8 + descriptor bursts by default; `Pb
   <0..3>` switches (0 single .. 3 incr16), T prints the channel conf registers.
+
+## 2026-12-20: runs 14/15, bursts give real time; the stream phase still walks by ring laps
+
+- Pb 2 (incr8): in_ksps ~20000, out = in bytes. Picture locks (16-17 fps), sync 40-64 %, ~30 relocks/s.
+- Capture 15: line intervals 1271 with steps of +-139/+-420 samples every ~5 lines (= +-1, +-3 input
+  ring laps mod the line). Not exact repeats (the demod is stateful). Hypothesis: the BitScrambler
+  sometimes trails RX by a whole lap and reads overwritten nodes. Instrumented: DEMOD_LOOPBACK_LAG
+  (TX node behind RX node per service call), RX node lengths, Pz decoder pause (bus-load test).

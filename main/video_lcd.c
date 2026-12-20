@@ -73,6 +73,7 @@ static volatile bool s_apply_req, s_test_req, s_cpu_req;
 /* The console task (priority 2) is printing a grab band or a raw capture:
  * the video task pauses decoding, or the dump gets ~1% of the CPU. */
 static volatile bool s_dumping;
+static volatile bool s_decode_off;   /* Pz: decoder paused (bench: memory-bus load test) */
 static lcd_settings_t s_apply_set;
 static uint8_t s_row_copy[W];
 
@@ -472,7 +473,7 @@ static void video_task(void *arg)
              * (seen: bottom bar left with stale picture lines). */
             s_next_row = NO_ROW;
         }
-        if (s_dumping) { vTaskDelay(1); run_since = esp_timer_get_time(); continue; }
+        if (s_dumping || s_decode_off) { vTaskDelay(1); run_since = esp_timer_get_time(); continue; }
         ui_service();
         no_signal_service();
         const video_feed_t *f = feed();
@@ -605,6 +606,7 @@ void video_lcd_command(const char *line)
     case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
     case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
+    case 'z': s_decode_off = !s_decode_off; printf("VIDEO decode %s\n", s_decode_off ? "paused" : "running"); break;
     case 'b': { const int b = atoi(line); transport_lb_burst(b); printf("LOOPBACK burst=%d (0 single .. 3 incr16)\n", b); break; }
     case 'h': { const int on = atoi(line) != 0; transport_lb_holes(on); printf("LOOPBACK holes=%d\n", on); break; }
     case 'q': { const int m = atoi(line) < 0 ? 0 : atoi(line) > 2 ? 2 : atoi(line); transport_lb_mode(m);
