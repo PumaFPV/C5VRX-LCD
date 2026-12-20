@@ -233,3 +233,11 @@ pads, heap at boot without PSRAM.
   RTOS tick, longer than the 0.8 ms demod ring: every yield lost ~13 lines.
 - Change: demod ring 64 KiB (1.6 ms) when 48 KiB of internal RAM stay free (else 32 KiB; T and the
   boot line print the size); the yield blocks for two 200 us loopback ticks instead of a 1 ms tick.
+
+## 2026-12-20: run 20, 64 KiB ring: fewer lost lines, but the decoder runs out of CPU
+
+- Ring 65536 (heap_internal 53 KB left, min 41 KB). lost 4400 -> ~1000 lines/s, but decoder cpu
+  47 -> 70 %, busy ~78 %, locking_fail ~70/s, fps 1-10. User: "more tearing". The lost lines had
+  been shedding load: the decoder is too slow per line (~10-20k cycles).
+- emit_row did 64-bit index math (base + offset, hole compare, mask) for each of ~1100 reads per
+  row: rewritten with 32-bit offsets from the line base. Host suite passes (same output).

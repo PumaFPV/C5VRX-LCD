@@ -430,11 +430,16 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         hs = d->hole_at[d->hole_r];
         hl = d->hole_len[d->hole_r];
     }
-#define HOLE_ADJ(n) ((n) >= hs ? (n) + hl : (n))
+    /* 32-bit sample offsets from the line base (board: the 64-bit index math
+     * per read made emit_row ~20 cycles a sample, most of the decoder's CPU). */
+    const uint8_t *ring = d->ring;
+    const uint32_t mask = d->mask, st = d->stride, b32 = (uint32_t)base;
+    const uint32_t hrel = hs == UINT64_MAX ? UINT32_MAX : (uint32_t)(hs - base);
+#define RDO(o) ring[((b32 + (o) + ((o) >= hrel ? hl : 0u)) & mask) * st]
     switch (d->cfg.filter) {
     case CVBS_FILTER_NEAREST:
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const int32_t v = (int32_t)rd(d, HOLE_ADJ(base + ((x + 32768u) >> 16))) << 8;
+            const int32_t v = (int32_t)RDO((x + 32768u) >> 16) << 8;
             int32_t g = ((v - blank) * gain_q16) >> 16;
             out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
         }
@@ -442,8 +447,8 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         break;
     case CVBS_FILTER_LINEAR:
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const uint64_t n = HOLE_ADJ(base + (x >> 16));
-            const int32_t a = rd(d, n), b = rd(d, n + 1u);
+            const uint32_t o = x >> 16;
+            const int32_t a = RDO(o), b = RDO(o + 1u);
             const int32_t v = (a << 8) + (int32_t)(((b - a) * (int32_t)((x >> 8) & 255u)));
             int32_t g = ((v - blank) * gain_q16) >> 16;
             out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
@@ -454,9 +459,9 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         const unsigned bn = d->box_n;
         const int32_t inv_q16 = (int32_t)(65536u / bn);
         for (unsigned i = 0; i < w; ++i, x += step) {
-            const uint64_t n = HOLE_ADJ(base + (x >> 16));
+            const uint32_t o = x >> 16;
             unsigned sum = 0;
-            for (unsigned j = 0; j < bn; ++j) sum += rd(d, n + j);
+            for (unsigned j = 0; j < bn; ++j) sum += RDO(o + j);
             const int32_t v = (int32_t)(((int64_t)sum * inv_q16) >> 8);
             int32_t g = ((v - blank) * gain_q16) >> 16;
             out[i] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
@@ -465,7 +470,7 @@ static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         break;
     }
     }
-#undef HOLE_ADJ
+#undef RDO
     ++d->fi.rows_out;
     if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
 }
