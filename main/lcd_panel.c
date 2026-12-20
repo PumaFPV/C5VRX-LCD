@@ -129,7 +129,22 @@ static esp_err_t lcd_apply_u(const lcd_settings_t *s)
     return err;
 }
 
+__attribute__((weak)) int transport_lb_priority_get(void) { return 0; }
+__attribute__((weak)) void transport_lb_priority(int on) { (void)on; }
+
+static esp_err_t lcd_init_body(const lcd_settings_t *s);
+/* The LCD's SPI DMA is lowest in the AHB arbitration (see transport.c):
+ * lift that while the panel is initialised, or the init gets garbled. */
 static esp_err_t lcd_init_u(const lcd_settings_t *s)
+{
+    const int prio = transport_lb_priority_get();
+    if (prio) transport_lb_priority(0);
+    const esp_err_t err = lcd_init_body(s);
+    if (prio) transport_lb_priority(1);
+    return err;
+}
+
+static esp_err_t lcd_init_body(const lcd_settings_t *s)
 {
     s_set = *s;
     if (!s_io) {

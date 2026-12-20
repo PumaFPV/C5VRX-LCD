@@ -196,15 +196,14 @@ static void lb_apply_priority(void)
         AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 0u;
     }
     if (!s_lb_prio) return;
-    /* Run 35: the LCD's SPI TX at 0 was starved while the panel was being
-     * initialised (the receiver starts first): garbled init, black panel.
-     * Everything but the radio shares level 5 (round robin). */
-    for (int k = 0; k < nch; ++k) {
-        AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
-        AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 5u;
-    }
+    /* Run 37 (all but the radio at 5): the loopback fell 8 nodes behind and
+     * lapped. Back to the run-35 order; the LCD init path turns this off
+     * while it talks to the panel (run 35: init starved at 0, black panel). */
+    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 5u;
+    if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 5u;
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
+int transport_lb_priority_get(void) { return s_lb_prio; }
 void transport_lb_priority(int on) { s_lb_prio = on ? 1u : 0u; lb_apply_priority(); }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;

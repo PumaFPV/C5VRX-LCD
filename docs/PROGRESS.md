@@ -341,3 +341,6 @@ pads, heap at boot without PSRAM.
 - Run 35: best decoder numbers yet (80 MHz: 28 fps, sync 99 %, lcd_drop 0, rx_overflow 0) but the
   panel was black: LCD init ran after the receiver start with the SPI TX starved at priority 0.
   Now radio RX 9, everything else 5.
+- Run 37 (all but radio at 5): black; the loopback lagged 8 nodes and lapped, the decoder sat
+  LOCKED with no lines. Back to radio 9 > loopback 5 > LCD 0; lcd_init drops the priority while it
+  talks to the panel.
