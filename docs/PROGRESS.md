@@ -338,3 +338,6 @@ pads, heap at boot without PSRAM.
 - Run 33 (log arrived late; it was not empty): priority on + 80 MHz: sync 81-90 %, lcd_drop 0.
 - Run 34: Pa 1 raised PARLIO RX FIFO overflows (~4/s -> ~20/s; they occur in every run), the
   receiver dropped out. Priority order now radio RX 9 > loopback 5 > LCD 0, on by default.
+- Run 35: best decoder numbers yet (80 MHz: 28 fps, sync 99 %, lcd_drop 0, rx_overflow 0) but the
+  panel was black: LCD init ran after the receiver start with the SPI TX starved at priority 0.
+  Now radio RX 9, everything else 5.

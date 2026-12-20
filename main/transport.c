@@ -186,7 +186,7 @@ static void lb_apply_burst(void)
  * loopback into lapping the radio ring. Run 34: loopback above the radio
  * (9 vs 5) raised PARLIO RX FIFO overflows from ~4/s to ~20/s and the
  * receiver dropped out. Order now: radio RX 9 > loopback TX/RX 5 > rest
- * (LCD SPI TX) 0. Pa 0: all 0 (hardware default). */
+ * (LCD SPI TX) 5, see below. Pa 0: all 0 (hardware default). */
 static volatile uint8_t s_lb_prio = 1;
 static void lb_apply_priority(void)
 {
@@ -196,8 +196,13 @@ static void lb_apply_priority(void)
         AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 0u;
     }
     if (!s_lb_prio) return;
-    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 5u;
-    if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 5u;
+    /* Run 35: the LCD's SPI TX at 0 was starved while the panel was being
+     * initialised (the receiver starts first): garbled init, black panel.
+     * Everything but the radio shares level 5 (round robin). */
+    for (int k = 0; k < nch; ++k) {
+        AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
+        AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 5u;
+    }
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
 void transport_lb_priority(int on) { s_lb_prio = on ? 1u : 0u; lb_apply_priority(); }
