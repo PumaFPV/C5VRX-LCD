@@ -367,3 +367,8 @@ pads, heap at boot without PSRAM.
 - Run 46: still ~33 re-phases/s (about one per drawn field), ~80 missed syncs/s, ~1 relock/s. Cause: the undrawn field was coasted whole and the phase drifted out of the locked window. Coasted fields now track every 4th line.
 - Run 47: jumps up and down = relocks (~1 every 2-3 s, each after a burst of ~500 missed syncs), matching the 2 s lcd_refresh pause. Refresh removed. Colour: burst present in capture 19 at ~1.5 codes vs ~0.65 noise (sync depth 13 codes).
 - Run 48: relocks ~1/s, re-phases ~30/s, ~40 missed syncs/s; user: jumps several times a second. Added a decoder event trace (Pe): re-phases, field offsets, coasted fields, miss bursts, relocks with line index.
+- Run 49 event trace: (1) while V-locked every field was coasted, no field start accepted, V-lock
+  lost every 4th field (vertical jumps): the parity check rejected the detections. Now any V-sync in
+  the expected window counts, parity alternates. (2) Re-phase +139..+141 samples at line ~170-180 of
+  every drawn field: the loopback still laps the radio ring while the LCD sends (LCD at 9 starves
+  the loopback at 5). Pa 3 added: radio 9, loopback = LCD = 5.

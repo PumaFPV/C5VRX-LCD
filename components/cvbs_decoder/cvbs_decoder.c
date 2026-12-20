@@ -740,7 +740,13 @@ line_out:;
             d->vlocked = true;
             d->vcoast = 0;
             d->voff_streak = 0;
-        } else if (expected_window && par == (d->parity ^ 1u)) {
+        } else if (expected_window) {
+            /* Run 49: while V-locked no field start was ever accepted (every
+             * field coasted, V-lock lost every 4th field: the picture jumped
+             * up and down). The source's field pattern does not alternate as
+             * expected (FPV cameras often send 240p: both fields alike), so
+             * any V-sync in the window counts and parity simply alternates. */
+            par = d->parity ^ 1u;
             /* Reference line found `off` lines away from the flywheel's
              * prediction. One noisy probe moves a detection by a line, so a
              * small offset is only believed when the next field repeats it. */
