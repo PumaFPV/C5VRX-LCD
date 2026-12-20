@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+esp_err_t lcd_refresh(void);   /* re-send sleep out / format / MADCTL / display on */
+
 typedef struct {
     uint32_t spi_hz;      /* SPI clock */
     uint8_t madctl;       /* memory access control (rotation/mirror/BGR) */

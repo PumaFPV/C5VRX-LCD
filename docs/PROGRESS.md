@@ -350,3 +350,8 @@ pads, heap at boot without PSRAM.
   line processed (runs 37/38): relock when the flywheel is a ring ahead or its period is off.
 - Run 39: picture at both clocks, then seconds of LOCKED with no field (vlock 0, rephase rising,
   nothing drawn): the run-38 guard did not fire. Relock after 4x313 lines without a field start.
+- Run 40: decoder healthy all run (20-26 fps, sync 90-99 %) but the panel black after the start
+  screen. Run 41: Pa 0 alone did not help, LCD re-init brought the picture back, Pa 1 afterwards
+  kept it (sync 90 %+). So the panel state gets lost after boot (likely a corrupted command byte).
+  The LCD task now re-sends sleep out / normal mode / format / MADCTL / invert / display on every
+  2 s at a window boundary.

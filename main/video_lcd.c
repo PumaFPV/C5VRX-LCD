@@ -272,6 +272,12 @@ static void lcd_task(void *arg)
     for (;;) {
         if (xQueueReceive(s_lcdq, &it, portMAX_DELAY) != pdTRUE) continue;
         if (it.kind == LCD_ITEM_WINDOW) {
+            static int64_t last_refresh;
+            const int64_t now = esp_timer_get_time();
+            if (now - last_refresh > 2000000) {   /* every 2 s, at a window (between writes) */
+                last_refresh = now;
+                (void)lcd_refresh();
+            }
             (void)lcd_window(0, it.y, W, it.h);
         } else {
             const uint32_t t = lcd_queue(s_block[it.blk], it.bytes);

@@ -332,3 +332,21 @@ esp_err_t lcd_test_pattern(void)
     ulk();
     return r;
 }
+
+/* Re-assert the panel's run state (run 41: the panel went black some time
+ * after boot while the decoder kept drawing, and only a re-init brought it
+ * back: a corrupted command byte, e.g. sleep in / display off / reset, is
+ * the likely cause). Harmless when nothing was lost; called between frames. */
+esp_err_t lcd_refresh(void)
+{
+    lk();
+    esp_err_t err = cmd(0x11, NULL, 0);                 /* sleep out */
+    if (err == ESP_OK) { vTaskDelay(pdMS_TO_TICKS(6)); err = cmd(0x13, NULL, 0); }  /* normal mode */
+    static const uint8_t px = 0x05;
+    if (err == ESP_OK) err = cmd(0x3A, &px, 1);         /* RGB565 */
+    if (err == ESP_OK) err = cmd(0x36, &s_set.madctl, 1);
+    if (err == ESP_OK) err = cmd(s_set.invert ? 0x21 : 0x20, NULL, 0);
+    if (err == ESP_OK) err = cmd(0x29, NULL, 0);        /* display on */
+    ulk();
+    return err;
+}
