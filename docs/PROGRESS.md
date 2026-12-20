@@ -311,3 +311,11 @@ pads, heap at boot without PSRAM.
   (emit ~11k cycles/row) until the ring laps it; skipped rows keep stale content.
 - emit_row fast path (no hole, no wrap, not NEAREST): pixel = LUT[sum of two adjacent samples],
   the LUT rebuilt only on real level changes. Host suite passes. Decoder state 1720 B (buffer 2048).
+
+## 2026-12-20: run 29, LUT emit; start screen rows repeated
+
+- fps 11-20, sync 65-72 %, lost ~1300 lines/s, lcd_drop ~700/s; LCD task 11 % CPU (~25k cycles per
+  4-row esp_lcd transfer). The cyc_* counters include preemption (cycle counter), so they are only
+  indicative. User: repeated ("tiled") lines before the video starts.
+- draw_ui filled a block before waiting for it to be free: it overwrote blocks still being sent
+  (since the LCD task). Fixed. LCD blocks 8 rows x 3 (same RAM), half the transfers.

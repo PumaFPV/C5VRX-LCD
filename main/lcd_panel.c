@@ -21,7 +21,7 @@
 static portMUX_TYPE s_mx_spin = portMUX_INITIALIZER_UNLOCKED;
 
 #define LCD_HOST SPI2_HOST
-#define LCD_MAX_BLOCK 4096u
+#define LCD_MAX_BLOCK 8192u
 #define LCD_QUEUE 6
 
 static esp_lcd_panel_io_handle_t s_io;

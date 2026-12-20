@@ -42,8 +42,8 @@
 
 #define W BOARD_LCD_W
 #define H BOARD_LCD_H
-#define BLOCK_ROWS 4u
-#define BLOCKS 6u
+#define BLOCK_ROWS 8u   /* esp_lcd costs ~25k cycles per transfer: fewer, larger blocks */
+#define BLOCKS 3u
 #define TICK_US 200
 #define LETTERBOX_H 213u
 #define SYNTH_RING (32u * 1024u)
@@ -374,6 +374,9 @@ static void draw_ui(void)
     const unsigned y0 = (H - MENU_UI_LINES * 4u) / 2u;
     if (lcd_window(0, (uint16_t)y0, W, MENU_UI_LINES * 4u) != ESP_OK) return;
     for (unsigned r = 0; r < MENU_UI_LINES; ++r) {
+        /* wait BEFORE writing: the block may still be on its way out
+         * (run 29: rows repeated on the start screen) */
+        while (!block_free(s_cur)) vTaskDelay(1);
         uint16_t *dst = s_block[s_cur];
         for (unsigned x = 0; x < W; ++x) {
             const unsigned col = x * MENU_UI_WIDTH / W;
@@ -383,7 +386,6 @@ static void draw_ui(void)
             dst[x] = s_lut[g < 0 ? 0 : g > 255 ? 255 : g];
         }
         for (unsigned k = 1; k < 4u; ++k) memcpy(dst + k * W, dst, W * 2u);
-        while (!block_free(s_cur)) vTaskDelay(1);
         s_rows_in_block = 4u;
         flush_block();
     }
