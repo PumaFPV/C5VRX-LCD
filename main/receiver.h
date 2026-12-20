@@ -21,17 +21,10 @@
 
 #define IQ_RATE_HZ          40000000u
 #include "sdkconfig.h"
-#if defined(C5VRX_BOARD_SENSAIRSHUTTLE) && defined(CONFIG_SPIRAM)
-/* LCD port, PSRAM build: 59.75 KiB (16 RX descriptors, under the PARLIO
- * 16-bit EOF length). Run 52: the BitScrambler loopback, barely above real
- * time, fell a whole 32 KiB ring behind once per drawn field (13 lines
- * skipped, a tear). 30592 samples = 24 NTSC lines + 87 = 24 PAL lines - 128:
- * a lap still shows as a re-phase within the decoder's +-192 search. The
- * demod ring then gets 32 KiB. */
-#define RAW_RING_BYTES      61184u
-#else
+/* (Run 53 tried 59.75 KiB on the LCD build: the loopback then trailed
+ * evenly across the whole ring, still lapped, and the 32 KiB demod ring that
+ * was left lost ~2000 lines/s. Back to 32 KiB.) */
 #define RAW_RING_BYTES      32768u
-#endif
 #define LIVE_PIPELINE_LAG_BYTES (3u * RAW_RING_BYTES / 4u)
 #define DAC_IDLE_CODE       20u          /* blanking level; sync is 0 */
 #define CONTROL_BYTES       4092u        /* one completed GDMA descriptor */

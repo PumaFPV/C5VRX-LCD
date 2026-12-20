@@ -381,3 +381,4 @@ pads, heap at boot without PSRAM.
 - Run 52: vertical jumps gone (user), 30 fps, sync 99 %. Tears remain: one lap per drawn field at
   line ~170. Radio ring 59.75 KiB on the PSRAM shuttle build (lap = 24 NTSC lines + 87 samples, still
   seen as a re-phase), demod ring 32 KiB. firmware/shuttle_prev holds the run-52 build.
+- Run 53: 59.75 KiB radio ring much worse (loopback trailed across the whole ring, still lapped; 32 KiB demod ring lost ~2000 lines/s). Reverted.
