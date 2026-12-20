@@ -17,6 +17,8 @@
 #include "esp_lcd_panel_io.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+static portMUX_TYPE s_mx_spin = portMUX_INITIALIZER_UNLOCKED;
 
 #define LCD_HOST SPI2_HOST
 #define LCD_MAX_BLOCK 4096u
@@ -79,7 +81,7 @@ static esp_err_t cmd(uint8_t c, const uint8_t *data, size_t len)
     return esp_lcd_panel_io_tx_param(s_io, c, data, len);
 }
 
-esp_err_t lcd_apply(const lcd_settings_t *s)
+static esp_err_t lcd_apply_u(const lcd_settings_t *s)
 {
     if (!s_io) return ESP_ERR_INVALID_STATE;
     const uint32_t hz = s_set.spi_hz;
@@ -90,7 +92,7 @@ esp_err_t lcd_apply(const lcd_settings_t *s)
     return err;
 }
 
-esp_err_t lcd_init(const lcd_settings_t *s)
+static esp_err_t lcd_init_u(const lcd_settings_t *s)
 {
     s_set = *s;
     if (!s_io) {
@@ -155,7 +157,7 @@ esp_err_t lcd_init(const lcd_settings_t *s)
     return err;
 }
 
-esp_err_t lcd_window(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
+static esp_err_t lcd_window_u(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
 {
     if (!s_io || !w || !h) return ESP_ERR_INVALID_STATE;
     const uint16_t xa = x0 + s_set.x_off, xb = xa + w - 1u, ya = y0 + s_set.y_off, yb = ya + h - 1u;
@@ -170,14 +172,14 @@ esp_err_t lcd_window(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
     return err;
 }
 
-uint32_t lcd_queue(const void *buf, uint32_t bytes)
+static uint32_t lcd_queue_u(const void *buf, uint32_t bytes)
 {
     if (!s_io || bytes > LCD_MAX_BLOCK) return 0;
     if (esp_lcd_panel_io_tx_color(s_io, -1, buf, bytes) != ESP_OK) return 0;
     return ++s_queued;
 }
 
-esp_err_t lcd_fill(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rgb565)
+static esp_err_t lcd_fill_u(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rgb565)
 {
     static DMA_ATTR uint16_t line[BOARD_LCD_W];
     const uint16_t be = (uint16_t)((rgb565 >> 8) | (rgb565 << 8));
@@ -194,7 +196,7 @@ esp_err_t lcd_fill(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rg
     return ESP_OK;
 }
 
-esp_err_t lcd_test_pattern(void)
+static esp_err_t lcd_test_pattern_u(void)
 {
     const uint16_t W = BOARD_LCD_W, H = BOARD_LCD_H;
     esp_err_t err = lcd_fill(0, 0, W, H, 0x4208);           /* dark grey */
@@ -207,4 +209,63 @@ esp_err_t lcd_test_pattern(void)
     if (err == ESP_OK) err = lcd_fill(2, H - 22, 20, 20, 0x001f);    /* blue: bottom left */
     if (err == ESP_OK) err = lcd_fill(W / 2 - 10, H / 2 - 10, 20, 20, 0xffff);
     return err;
+}
+
+
+/* One user of esp_lcd at a time: the LCD sender task and the video task's
+ * menu / no-signal / bars drawing both call in, and esp_lcd's SPI IO keeps
+ * unlocked state (in-flight count; board run 26 hung with a black screen). */
+static SemaphoreHandle_t s_mx;
+static void lk(void)
+{
+    if (!s_mx) {
+        static StaticSemaphore_t buf;
+        taskENTER_CRITICAL(&s_mx_spin);
+        if (!s_mx) s_mx = xSemaphoreCreateRecursiveMutexStatic(&buf);
+        taskEXIT_CRITICAL(&s_mx_spin);
+    }
+    xSemaphoreTakeRecursive(s_mx, portMAX_DELAY);
+}
+static void ulk(void) { xSemaphoreGiveRecursive(s_mx); }
+esp_err_t lcd_apply(const lcd_settings_t *s)
+{
+    lk();
+    const esp_err_t r = lcd_apply_u(s);
+    ulk();
+    return r;
+}
+esp_err_t lcd_init(const lcd_settings_t *s)
+{
+    lk();
+    const esp_err_t r = lcd_init_u(s);
+    ulk();
+    return r;
+}
+esp_err_t lcd_window(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
+{
+    lk();
+    const esp_err_t r = lcd_window_u(x0, y0, w, h);
+    ulk();
+    return r;
+}
+uint32_t lcd_queue(const void *buf, uint32_t bytes)
+{
+    lk();
+    const uint32_t r = lcd_queue_u(buf, bytes);
+    ulk();
+    return r;
+}
+esp_err_t lcd_fill(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rgb565)
+{
+    lk();
+    const esp_err_t r = lcd_fill_u(x0, y0, w, h, rgb565);
+    ulk();
+    return r;
+}
+esp_err_t lcd_test_pattern(void)
+{
+    lk();
+    const esp_err_t r = lcd_test_pattern_u();
+    ulk();
+    return r;
 }

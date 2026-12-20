@@ -288,3 +288,10 @@ pads, heap at boot without PSRAM.
 - Change: an LCD sender task (priority 5) takes window/data items from a queue; the video task
   never touches the SPI for video rows; 6 row blocks; a full queue or busy block drops LCD rows
   (lcd_drop), never video lines. frame_div default back to 1 (Pv still switches).
+
+## 2026-12-20: run 26, black screen: esp_lcd used from two tasks
+
+- No VSTAT, no video/lcd task in TASKCPU, black screen. Suspected: the video task still drew the
+  no-signal screen (at boot, before the first field), menu and bars through esp_lcd directly while
+  the new LCD task used it; esp_lcd's SPI IO keeps unlocked state (in-flight transaction count), so
+  a get_trans_result could wait forever. All lcd_panel entry points now take a recursive mutex.
