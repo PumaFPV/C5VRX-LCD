@@ -84,6 +84,7 @@ struct cvbs_decoder {
     int w;                       /* search half-width */
     unsigned good, consec_miss, outliers;
     bool coast_field;            /* this field is not drawn: coast on the flywheel */
+    uint32_t since_field;        /* lines processed since the last field start */
     uint32_t frame_n;            /* wanted fields seen (frame_div) */
     int32_t hop_e;               /* wide-search candidate (q8, rel. to the flywheel), awaiting a 2nd line */
     bool hop_valid;
@@ -559,6 +560,7 @@ static unsigned output_line(cvbs_decoder_t *d, unsigned i, uint64_t start_q8)
 /* A field boundary: k = 0 is the current line `line_is_ref` lines ago. */
 static void field_start(cvbs_decoder_t *d, uint8_t parity, int32_t k_now, bool detected)
 {
+    d->since_field = 0;
     if (d->k >= 0) {
         d->fi.lines = (uint16_t)(d->k - k_now);
         end_field(d);
@@ -873,6 +875,17 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             continue;
         }
         if (p + period + (uint64_t)W_HOP + 16u > head) break;
+        /* No field start for two frames while LOCKED (runs 37-39: seconds
+         * of LOCKED with no field, nothing drawn; the line phase likely
+         * sat on the half-line equalising pulses): relock. */
+        if (++d->since_field > 4u * 313u) {
+            ++d->st.relocks;
+            ++d->st.relock_lap;
+            cvbs_reset_lock(d);
+            d->since_field = 0;
+            d->scan = head > ACQ_FRESH ? head - ACQ_FRESH : 0u;
+            continue;
+        }
         rows += process_line(d);
         d->st.samples += period;
     }

@@ -348,3 +348,5 @@ pads, heap at boot without PSRAM.
   with the LCD SPI TX below the loopback TX (33/35/38) was black: starved SPI DMA sends zeros.
   TX channels now all equal (0); RX ordered radio 9 > loopback 5. Decoder: seconds LOCKED with no
   line processed (runs 37/38): relock when the flywheel is a ring ahead or its period is off.
+- Run 39: picture at both clocks, then seconds of LOCKED with no field (vlock 0, rephase rising,
+  nothing drawn): the run-38 guard did not fire. Relock after 4x313 lines without a field start.
