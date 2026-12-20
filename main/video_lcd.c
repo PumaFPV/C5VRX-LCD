@@ -54,7 +54,7 @@ static TaskHandle_t s_task;
 static video_source_t s_src;
 static cvbs_decoder_t *s_dec;
 static uint32_t lcd_cycles(void) { return (uint32_t)esp_cpu_get_cycle_count(); }
-static uint8_t s_dec_mem[1536] __attribute__((aligned(8)));
+static uint8_t s_dec_mem[2048] __attribute__((aligned(8)));
 static cvbs_config_t s_cfg;
 static const uint8_t *s_attached;
 

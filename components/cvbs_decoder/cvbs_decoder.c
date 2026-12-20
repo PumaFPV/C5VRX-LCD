@@ -107,6 +107,8 @@ struct cvbs_decoder {
     uint64_t hole_at[CVBS_MAX_HOLES]; uint32_t hole_len[CVBS_MAX_HOLES];
     unsigned hole_r, hole_n;     /* queue */
     uint8_t row[CVBS_MAX_WIDTH];
+    uint8_t lut2[512];           /* gray for the sum of two samples (fast emit path) */
+    int32_t lut_blank, lut_gain; /* what lut2 was built for */
     uint32_t step_q16, crop_q16;
     uint16_t box_n;
 };
@@ -459,6 +461,39 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
     const uint32_t mask = d->mask, st = d->stride, b32 = (uint32_t)base;
     const uint32_t hrel = hs == UINT64_MAX ? UINT32_MAX : (uint32_t)(hs - base);
 #define RDO(o) ring[((b32 + (o) + ((o) >= hrel ? hl : 0u)) & mask) * st]
+    /* Fast path (board: ~11k cycles a row was more than a line's worth with
+     * the rest of the per-line work): no hole, no ring wrap, not NEAREST:
+     * each pixel = gray LUT of the sum of two adjacent samples. */
+    if (d->cfg.filter != CVBS_FILTER_NEAREST && hrel == UINT32_MAX &&
+        (b32 & mask) + ((x + (w - 1u) * step) >> 16) + 2u <= mask) {
+        /* Levels are filtered per line: rebuild only on a real change
+         * (1/4 level of blank, 1/32 of the gain), not every row. */
+        const int32_t db = blank - d->lut_blank, dg = gain_q16 - d->lut_gain;
+        if (db > 64 || db < -64 || dg > (d->lut_gain >> 5) || dg < -(d->lut_gain >> 5) || !d->lut_gain) {
+            d->lut_blank = blank;
+            d->lut_gain = gain_q16;
+            for (int sum = 0; sum < 512; ++sum) {
+                const int32_t v = sum << 7;                  /* (a + b) / 2, Q8 */
+                const int32_t g = ((v - blank) * gain_q16) >> 16;
+                d->lut2[sum] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+            }
+        }
+        const uint8_t *lut = d->lut2;
+        const uint8_t *p = ring + (b32 & mask) * st;
+        if (st == 2u) {
+            for (unsigned i = 0; i < w; ++i, x += step) {
+                const uint32_t o = (x >> 16) << 1;
+                out[i] = lut[p[o] + p[o + 2u]];
+            }
+        } else {
+            for (unsigned i = 0; i < w; ++i, x += step) {
+                const uint32_t o = (x >> 16) * st;
+                out[i] = lut[p[o] + p[o + st]];
+            }
+        }
+        d->st.reads += 2u * w;
+        goto emitted;
+    }
     switch (d->cfg.filter) {
     case CVBS_FILTER_NEAREST:
         for (unsigned i = 0; i < w; ++i, x += step) {
@@ -494,6 +529,7 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
     }
     }
 #undef RDO
+emitted:
     ++d->fi.rows_out;
     if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
 }

@@ -303,3 +303,11 @@ pads, heap at boot without PSRAM.
 - Video at priority 4 shared time slices with the gain sentinel (4): 1 ms slices vs a 0.8 ms ring
   (32 KiB: the 64 KiB rule wanted 48 KiB spare). Now video 5, LCD task 6; 64 KiB when 32 KiB stay
   free. Trade-off: the sentinel waits up to the 3 ms guard under heavy decoding.
+
+## 2026-12-20: run 28, 64 KiB + priority 5: lost lines halved
+
+- heap_internal 43 KB (64 KiB ring). fps 14-19, sync 64-73 %, lost ~2000 lines/s, lcd_drop 0.
+  User: still duplicated lines, end result better. The decoder falls behind during a drawn field
+  (emit ~11k cycles/row) until the ring laps it; skipped rows keep stale content.
+- emit_row fast path (no hole, no wrap, not NEAREST): pixel = LUT[sum of two adjacent samples],
+  the LUT rebuilt only on real level changes. Host suite passes. Decoder state 1720 B (buffer 2048).
