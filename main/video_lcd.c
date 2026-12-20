@@ -39,6 +39,7 @@
 #include "freertos/queue.h"
 #include "menu_raster.h"
 #include "rf.h"
+#include "receiver.h"   /* RAW_RING_BYTES: the decoder accounts for input laps */
 
 #define W BOARD_LCD_W
 #define H BOARD_LCD_H
@@ -617,7 +618,8 @@ esp_err_t video_lcd_start(video_source_t src)
     }
     s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
                             .hcrop_permille = 0, .field_mask = 1, .frame_div = 1, .acq_budget = 1024,
-                            .cycles = lcd_cycles};
+                            .cycles = lcd_cycles,
+                            .lap_samples = src == VIDEO_SRC_DEMOD ? RAW_RING_BYTES / 2u : 0u};
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
     cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
     apply_geometry();

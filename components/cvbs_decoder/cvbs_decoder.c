@@ -660,6 +660,22 @@ static unsigned process_line(cvbs_decoder_t *d)
             d->outliers = 0;
             ++d->st.rephase;
             ev_add(d, 'R', e2 >> 8);
+            /* A hop that equals the producer's input lap: the signal skipped
+             * lap + hop samples = n whole lines (NTSC, 16384: n = 13, hop
+             * +139). Advance the field line count with it, or the next V-sync
+             * lands n lines early, outside its window (run 51: detections
+             * at k = 250 and 237 = 263 - 13, - 26; every field coasted). */
+            if (d->cfg.lap_samples && d->k >= 0) {
+                const int32_t per = (int32_t)(d->period_q8 >> 8);
+                const int32_t skip = (int32_t)d->cfg.lap_samples + (e2 >> 8);
+                const int32_t n = (skip + per / 2) / per;
+                const int32_t res = skip - n * per;
+                if (res > -12 && res < 12) {
+                    d->k += n;
+                    d->fi.lines += (uint16_t)n;
+                    d->st.lines_lost += (uint32_t)n;
+                }
+            }
             ++d->fi.syncs_found; ++d->st.syncs_found;
             goto line_out;
         }

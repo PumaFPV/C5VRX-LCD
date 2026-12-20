@@ -373,3 +373,8 @@ pads, heap at boot without PSRAM.
   every drawn field: the loopback still laps the radio ring while the LCD sends (LCD at 9 starves
   the loopback at 5). Pa 3 added: radio 9, loopback = LCD = 5.
 - Run 50: Pa 3 black (LCD below the radio starves). Mode 2 with the V-window fix: still every field coasted; trace now logs every V detection (D/d).
+- Run 51: Pa 0 at 80 MHz: line sync broke (laps). Mode 2 trace: V detections at k = 250 / 237
+  (= 263 - 13 / - 26): each loopback lap of the 32 KiB radio ring skips 16384 samples = 13 lines - 139
+  samples, so the field line count ran 13 lines short per lap and the V-sync fell outside its window.
+  The decoder now advances k by the skipped lines on a lap-sized re-phase. The laps themselves
+  (tears) remain: the BitScrambler loopback runs barely above real time.
