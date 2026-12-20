@@ -378,3 +378,6 @@ pads, heap at boot without PSRAM.
   samples, so the field line count ran 13 lines short per lap and the V-sync fell outside its window.
   The decoder now advances k by the skipped lines on a lap-sized re-phase. The laps themselves
   (tears) remain: the BitScrambler loopback runs barely above real time.
+- Run 52: vertical jumps gone (user), 30 fps, sync 99 %. Tears remain: one lap per drawn field at
+  line ~170. Radio ring 59.75 KiB on the PSRAM shuttle build (lap = 24 NTSC lines + 87 samples, still
+  seen as a re-phase), demod ring 32 KiB. firmware/shuttle_prev holds the run-52 build.

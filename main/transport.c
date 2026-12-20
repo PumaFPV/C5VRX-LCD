@@ -557,8 +557,9 @@ static esp_err_t prepare_tx(void)
         if (s_demod_ring) s_lb_bytes = LB_RING_MAX;
     }
     if (!s_demod_ring) {
-        s_demod_ring = heap_caps_aligned_alloc(64, RAW_RING_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-        s_lb_bytes = RAW_RING_BYTES;
+        /* 32 KiB: a power of two (the decoder masks), whatever the radio ring is */
+        s_demod_ring = heap_caps_aligned_alloc(64, 32768u, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        s_lb_bytes = 32768u;
     }
     if (s_demod_ring) memset(s_demod_ring, 0, s_lb_bytes);
     s_lb_feed.ring = s_demod_ring;
