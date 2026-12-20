@@ -241,3 +241,13 @@ pads, heap at boot without PSRAM.
   been shedding load: the decoder is too slow per line (~10-20k cycles).
 - emit_row did 64-bit index math (base + offset, hole compare, mask) for each of ~1100 reads per
   row: rewritten with 32-bit offsets from the line base. Host suite passes (same output).
+
+## 2026-12-20: run 21, emit_row was not the cost: acquisition locked a ring behind
+
+- 32-bit emit_row: decoder cpu unchanged (~65 %), fps 3-14, locking_fail ~50/s.
+- Cause: unlocked, the acquisition scans acq_budget (1024) samples per call while ~4000 arrive per
+  tick, so it always searched the oldest data and locked a whole ring behind the head; LOCKING then
+  had to catch up through it while the producer overwrote it (lost lines -> 60 misses -> fail).
+  The 64 KiB ring doubled the catch-up. Now an acquisition that lags > 8192 samples (and has no
+  edge chain in progress) restarts 4096 samples behind the head. Host suite passes, also with
+  --acq-budget 1024 --chunk 4000 (board-like).

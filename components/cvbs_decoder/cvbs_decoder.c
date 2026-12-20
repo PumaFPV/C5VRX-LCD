@@ -58,6 +58,7 @@ static const std_timing_t k_ntsc = {(1271u << 8) + 28u, {262u, 263u}, {18u, 19u}
  * the demod stream steps by ~140 samples every few lines). A TV's line PLL
  * follows such a step within a line; a 16-sample window never finds it. */
 #define W_HOP 192
+#define ACQ_FRESH 4096u   /* acquisition restarts this far behind the head when it lags */
 #define MAX_SEARCH (2 * W_HOP + 2 * STEP_H + 4)
 
 struct cvbs_decoder {
@@ -709,11 +710,19 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
     const uint64_t oldest = head > ring - LAP_MARGIN ? head - (ring - LAP_MARGIN) : 0u;
     for (;;) {
         if (d->lock == CVBS_UNLOCKED) {
-            if (d->scan < oldest) {
-                d->st.samples += oldest - d->scan;
-                d->scan = oldest;
+            /* Search near the head: an acquisition on the oldest data locks
+             * a whole ring behind and must then catch up through it while the
+             * producer overwrites it (board runs 20/21: a 64 KiB ring made
+             * that worse, ~50 locking failures/s). */
+            const uint64_t fresh = d->cfg.acq_budget && head > ACQ_FRESH ? head - ACQ_FRESH : oldest;
+            const uint64_t from = fresh > oldest ? fresh : oldest;
+            if (d->scan < oldest || (d->cfg.acq_budget && d->n_edges == 0 && !d->in_run && d->scan + 2u * ACQ_FRESH < head)) {
+                /* (only between edge chains: a chain in progress finishes) */
+                d->st.samples += from - d->scan;
+                d->scan = from;
                 d->in_run = false;
                 d->n_edges = 0;
+                d->acq_prev = 0xffffu;
             }
             /* Holes: passed ones are dropped; at one, jump over it and start
              * a new edge chain (gaps across it are not line periods). */
