@@ -127,10 +127,16 @@ static struct {
 static uint32_t rx_active_addr(void);
 #define LB_PERI SOC_GDMA_TRIG_PERIPH_UHCI0
 #define LB_NODE 2048u
-#define LB_NODES (RAW_RING_BYTES / LB_NODE)
+/* Demod (output) ring: 64 KiB = 1.6 ms when memory allows, else 32 KiB
+ * (0.8 ms). Board run 19: with 0.8 ms the decoder lost ~4400 lines/s
+ * whenever it yielded the CPU for a 1 ms tick. */
+#define LB_RING_MAX 65536u
+#define LB_NODES_MAX (LB_RING_MAX / LB_NODE)
+static unsigned s_lb_bytes = RAW_RING_BYTES;
+#define LB_NODES (s_lb_bytes / LB_NODE)
 static uint8_t *s_demod_ring;
 DMA_ATTR static dma_descriptor_t s_lb_tx[MAX_RING_DESCRIPTORS];
-DMA_ATTR static dma_descriptor_t s_lb_rx[LB_NODES];
+DMA_ATTR static dma_descriptor_t s_lb_rx[LB_NODES_MAX];
 static int s_lb_tx_ch = -1, s_lb_rx_ch = -1;
 static volatile bool s_lb_running;
 static int s_lb_next, s_lb_tail = -1, s_lb_out_idx;
@@ -259,7 +265,7 @@ static esp_err_t lb_start(void)
     /* Keep the decoder's sample index monotonic: the ring restarts at node 0.
      * The skipped stretch holds no new signal: a hole. */
     const uint64_t before = s_lb_out_total;
-    s_lb_out_total = (s_lb_out_total + RAW_RING_BYTES - 1u) / RAW_RING_BYTES * RAW_RING_BYTES;
+    s_lb_out_total = (s_lb_out_total + s_lb_bytes - 1u) / s_lb_bytes * s_lb_bytes;
     if (s_lb_out_total > before) {
         s_lb_hole_at[s_lb_hole_n % LB_HOLES] = (before + 1u) / 2u;
         s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(s_lb_out_total / 2u - (before + 1u) / 2u);
@@ -353,7 +359,7 @@ void transport_demod_service(void)
     if (s_lb_mode == 1 && s_lb_tail >= 0 && s_lb_prev_out_idx >= 0 &&
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
         const uint32_t base0 = (uint32_t)&s_lb_rx[0];
-        const int o = cur_out >= base0 && cur_out < base0 + sizeof(s_lb_rx) ?
+        const int o = cur_out >= base0 && cur_out < base0 + LB_NODES * sizeof(dma_descriptor_t) ?
                       (int)((cur_out - base0) / sizeof(dma_descriptor_t)) : -1;
         if (o == s_lb_prev_out_idx && s_lb_linked && s_lb_tx[s_lb_tail].dw0.owner == 1) {
             /* new descriptors linked, the tail not consumed: stopped before them */
@@ -421,7 +427,7 @@ void transport_demod_service(void)
     }
     {
         const uint32_t base = (uint32_t)&s_lb_rx[0];
-        if (cur_out >= base && cur_out < base + sizeof(s_lb_rx))
+        if (cur_out >= base && cur_out < base + LB_NODES * sizeof(dma_descriptor_t))
             s_lb_prev_out_idx = (int)((cur_out - base) / sizeof(dma_descriptor_t));
     }
 }
@@ -498,14 +504,24 @@ static esp_err_t prepare_rx(void)
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
 static esp_err_t prepare_tx(void)
 {
-    s_demod_ring = heap_caps_aligned_alloc(64, RAW_RING_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (s_demod_ring) memset(s_demod_ring, 0, RAW_RING_BYTES);
+    /* 64 KiB only if 48 KiB of internal RAM stay free for the receiver. */
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >= LB_RING_MAX &&
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= LB_RING_MAX + 49152u) {
+        s_demod_ring = heap_caps_aligned_alloc(64, LB_RING_MAX, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (s_demod_ring) s_lb_bytes = LB_RING_MAX;
+    }
+    if (!s_demod_ring) {
+        s_demod_ring = heap_caps_aligned_alloc(64, RAW_RING_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        s_lb_bytes = RAW_RING_BYTES;
+    }
+    if (s_demod_ring) memset(s_demod_ring, 0, s_lb_bytes);
     s_lb_feed.ring = s_demod_ring;
+    s_lb_feed.ring_samples = s_lb_bytes / 2u;
     esp_err_t err = bitscrambler_loopback_create(&s_bs, SOC_BITSCRAMBLER_ATTACH_UHCI, LB_NODE);
     if (err != ESP_OK) return err;
     s_bs_enabled = true;   /* loopback_create enabled it */
     printf("DEMOD_LOOPBACK bs=TX loopback trigger=UHCI demod_ring=%u%s heap_internal=%u\n",
-           s_demod_ring ? RAW_RING_BYTES : 0u, s_demod_ring ? "" : " (no memory: no LCD video)",
+           s_demod_ring ? s_lb_bytes : 0u, s_demod_ring ? "" : " (no memory: no LCD video)",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return enable_tx();
 }
@@ -1179,7 +1195,7 @@ void transport_print(void)
                (unsigned long)(t >= 0 ? (uint32_t)s_lb_tx[t].next : 0u), (unsigned long)(uint32_t)&s_lb_tx[0]);
     }
     printf("DEMOD_LOOPBACK running=%u ring=%u starts=%lu released=%lu skips=%lu restarts=%lu out_bytes=%llu tx_ch=%d rx_ch=%d\n",
-           s_lb_running, s_demod_ring ? RAW_RING_BYTES : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
+           s_lb_running, s_demod_ring ? s_lb_bytes : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
            (unsigned long)s_lb_skips, (unsigned long)s_lb_restarts, (unsigned long long)s_lb_out_total, s_lb_tx_ch, s_lb_rx_ch);
 #endif
     printf("CONTROL_COPY calls=%lu not_ready=%lu source_invalid=%lu pointer_invalid=%lu "

@@ -459,7 +459,11 @@ static void video_task(void *arg)
         int64_t now = esp_timer_get_time();
         if (now - run_since > 3000) {
             ++s_st.yields;
-            vTaskDelay(1);
+            /* Block for two loopback ticks (~400 us), not a 1 ms RTOS tick:
+             * the lower tasks run meanwhile, the demod ring does not lap. */
+            (void)ulTaskNotifyTake(pdTRUE, 0);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
             run_since = esp_timer_get_time();
         }
         const int64_t w0 = esp_timer_get_time();

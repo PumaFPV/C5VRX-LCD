@@ -224,3 +224,12 @@ pads, heap at boot without PSRAM.
   capture now copies 1024-sample chunks and drops (as a gap) any chunk the producer could have
   overwritten meanwhile. Earlier capture-based conclusions (10-18) need re-checking.
 - LCD SPI default 40 -> 60 MHz (rows dropped at 30 fps; 80 MHz was clean on the board).
+
+## 2026-12-20: run 19, the stream is clean; the decoder loses lines when it yields
+
+- Validated capture 19: no line jumps apart from the capture's own gaps and the vertical interval.
+  The demod stream is continuous. User still sees tearing.
+- VSTAT: lost ~4400 lines/s, yields ~110/s, lcd_drop ~600/s at 60 MHz. Each yield slept a 1 ms
+  RTOS tick, longer than the 0.8 ms demod ring: every yield lost ~13 lines.
+- Change: demod ring 64 KiB (1.6 ms) when 48 KiB of internal RAM stay free (else 32 KiB; T and the
+  boot line print the size); the yield blocks for two 200 us loopback ticks instead of a 1 ms tick.
