@@ -729,6 +729,7 @@ line_out:;
     d->pp_b2 = d->prev_b2;
     d->prev_b1 = b1; d->prev_b2 = b2;
 
+    if (vdet) ev_add(d, par ? 'd' : 'D', d->vlocked);
     if (vdet) {
         const bool expected_window = d->k >= 0 &&
             d->k + 8 >= (int32_t)d->t->lines_f[d->parity] && d->k <= (int32_t)d->t->lines_f[d->parity] + 8;

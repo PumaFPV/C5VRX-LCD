@@ -372,3 +372,4 @@ pads, heap at boot without PSRAM.
   the expected window counts, parity alternates. (2) Re-phase +139..+141 samples at line ~170-180 of
   every drawn field: the loopback still laps the radio ring while the LCD sends (LCD at 9 starves
   the loopback at 5). Pa 3 added: radio 9, loopback = LCD = 5.
+- Run 50: Pa 3 black (LCD below the radio starves). Mode 2 with the V-window fix: still every field coasted; trace now logs every V detection (D/d).
