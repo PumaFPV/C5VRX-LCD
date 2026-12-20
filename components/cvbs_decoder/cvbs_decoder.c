@@ -590,7 +590,10 @@ static unsigned process_line(cvbs_decoder_t *d)
      * end, where the vertical sync search resumes. Halves the sync cost when
      * one parity is drawn; the PI loop re-acquires the phase within a few
      * lines (outliers > 8 samples drop it to LOCKING, W = 48). */
-    if (d->coast_field && d->vlocked && d->lock == CVBS_LOCKED &&
+    /* Every 4th line is still tracked: a whole coasted field let the phase
+     * drift past the locked window, and the next drawn field started with
+     * misses and a wide re-phase (run 46: ~1 re-phase per field, jumping). */
+    if (d->coast_field && d->vlocked && d->lock == CVBS_LOCKED && (d->k & 3) != 0 &&
         d->k >= 6 && d->k + 12 < (int32_t)d->t->lines_f[d->parity]) {
         ++d->k;
         ++d->fi.lines;

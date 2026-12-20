@@ -364,3 +364,4 @@ pads, heap at boot without PSRAM.
   perfect". 20 fps, sync 93-99 %, 0-85 lost lines/s, lcd_drop ~80/s (60 MHz: lcd_drop ~2000/s).
   Both now the defaults. rx_overflow 74 over the run (to watch).
 - Run 45 (new defaults from boot): sync ~99 %, 0 lost, rx_overflow 0, but the picture jumps: ~35 re-phases/s, vlock dropping now and then, ~1 relock/s. No re-phase in the vertical interval now.
+- Run 46: still ~33 re-phases/s (about one per drawn field), ~80 missed syncs/s, ~1 relock/s. Cause: the undrawn field was coasted whole and the phase drifted out of the locked window. Coasted fields now track every 4th line.
