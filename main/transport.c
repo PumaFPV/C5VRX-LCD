@@ -182,27 +182,23 @@ static void lb_apply_burst(void)
         AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.in_data_burst_mode_sel_chn = b;
     }
 }
-/* Run 32: with the LCD at 80 MHz its SPI DMA took enough AHB bandwidth that
- * the loopback fell to 8 of 9 nodes behind the radio and lapped it (broken
- * line sync). Arbitration priority: loopback highest, the radio's RX
- * channels next, everything else (the LCD's SPI TX) stays at 0. */
-/* Off by default: run 33 (on at boot) showed no picture and an empty log.
- * Pa 1 turns it on live, Pa 0 restores all channels to 0. */
-static volatile uint8_t s_lb_prio;
+/* AHB DMA arbitration. Run 32: with the LCD at 80 MHz its SPI DMA pushed the
+ * loopback into lapping the radio ring. Run 34: loopback above the radio
+ * (9 vs 5) raised PARLIO RX FIFO overflows from ~4/s to ~20/s and the
+ * receiver dropped out. Order now: radio RX 9 > loopback TX/RX 5 > rest
+ * (LCD SPI TX) 0. Pa 0: all 0 (hardware default). */
+static volatile uint8_t s_lb_prio = 1;
 static void lb_apply_priority(void)
 {
-    if (!s_lb_prio) {
-        for (int k = 0; k < (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0])); ++k) {
-            AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 0u;
-            AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 0u;
-        }
-        return;
+    const int nch = (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0]));
+    for (int k = 0; k < nch; ++k) {
+        AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 0u;
+        AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 0u;
     }
-    for (int k = 0; k < (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0])); ++k) {
-        if (k != s_lb_rx_ch) AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
-    }
-    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 9u;
-    if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 9u;
+    if (!s_lb_prio) return;
+    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 5u;
+    if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 5u;
+    if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
 void transport_lb_priority(int on) { s_lb_prio = on ? 1u : 0u; lb_apply_priority(); }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }

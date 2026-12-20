@@ -335,3 +335,6 @@ pads, heap at boot without PSRAM.
   bandwidth pushed the loopback into lapping the radio ring.
 - GDMA arbitration priority: loopback 9, other RX channels 5, the rest (LCD SPI TX) 0.
 - Run 33 (priority on at boot): no picture, empty log. Priority now off by default; Pa 1 / Pa 0 live.
+- Run 33 (log arrived late; it was not empty): priority on + 80 MHz: sync 81-90 %, lcd_drop 0.
+- Run 34: Pa 1 raised PARLIO RX FIFO overflows (~4/s -> ~20/s; they occur in every run), the
+  receiver dropped out. Priority order now radio RX 9 > loopback 5 > LCD 0, on by default.
