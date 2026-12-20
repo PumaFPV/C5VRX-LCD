@@ -54,7 +54,11 @@ static const std_timing_t k_ntsc = {(1271u << 8) + 28u, {262u, 263u}, {18u, 19u}
 #define BROAD_STEP 4u
 #define LAP_MARGIN 1024u
 #define ACQ_EDGES 12u         /* keep this far from the producer's write point */
-#define MAX_SEARCH (2 * W_LOCKING + 2 * STEP_H + 4)
+/* Re-phase search after two missed syncs: the source jumped (board, LCD port:
+ * the demod stream steps by ~140 samples every few lines). A TV's line PLL
+ * follows such a step within a line; a 16-sample window never finds it. */
+#define W_HOP 192
+#define MAX_SEARCH (2 * W_HOP + 2 * STEP_H + 4)
 
 struct cvbs_decoder {
     cvbs_config_t cfg;
@@ -78,6 +82,8 @@ struct cvbs_decoder {
     int64_t period_q8;
     int w;                       /* search half-width */
     unsigned good, consec_miss, outliers;
+    int32_t hop_e;               /* wide-search candidate (q8, rel. to the flywheel), awaiting a 2nd line */
+    bool hop_valid;
 
     /* levels, Q8 input codes */
     int32_t tip_q8, blank_q8;
@@ -169,6 +175,7 @@ void cvbs_reset_lock(cvbs_decoder_t *d)
     d->k = -1;
     d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
     d->good = d->consec_miss = d->outliers = 0;
+    d->hop_valid = false;
     d->period_q8 = d->t->period_q8;
 }
 
@@ -258,6 +265,7 @@ static void start_lock(cvbs_decoder_t *d, uint64_t last_edge, int64_t period_q8)
     d->lock = CVBS_LOCKING;
     d->w = W_LOCKING;
     d->good = d->consec_miss = d->outliers = 0;
+    d->hop_valid = false;
     d->k = -1;
     d->vlocked = false;
     d->prev_b1 = d->prev_b2 = 0;
@@ -531,6 +539,26 @@ static unsigned process_line(cvbs_decoder_t *d)
     } else if (found) {
         d->outliers = 0;
     }
+    if (found) d->hop_valid = false;
+    if (!found && (d->consec_miss >= 1u || d->outliers >= 2u)) {
+        /* Second line in a row without the sync where the flywheel expects
+         * it: look wide. A clean edge there is the new phase: take it whole. */
+        const int32_t e2 = find_edge(d, c, W_HOP);
+        const bool big = e2 != INT32_MIN && (e2 > (W_LOCKED << 8) || e2 < -(W_LOCKED << 8));
+        const bool confirmed = big && d->hop_valid && e2 - d->hop_e < (4 << 8) && d->hop_e - e2 < (4 << 8);
+        d->hop_valid = big && !confirmed;
+        d->hop_e = e2;
+        if (confirmed) {
+            /* Same offset on two lines in a row: the source moved. */
+            d->hop_valid = false;
+            d->p_q8 = (uint64_t)((int64_t)(c << 8) + e2);
+            d->consec_miss = 0;
+            d->outliers = 0;
+            ++d->st.rephase;
+            ++d->fi.syncs_found; ++d->st.syncs_found;
+            goto line_out;
+        }
+    }
 
     if (found) {
         const int kp_sh = d->lock == CVBS_LOCKED ? 3 : 1;     /* 1/8 locked, 1/2 locking */
@@ -568,6 +596,7 @@ static unsigned process_line(cvbs_decoder_t *d)
         }
     }
 
+line_out:;
     const uint64_t line_q8 = d->p_q8;              /* filtered line start */
     const uint64_t line = (line_q8 + 128u) >> 8;
     const int32_t th = (d->tip_q8 + d->blank_q8) >> 1;
@@ -748,7 +777,7 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
             continue;
         }
-        if (p + period + (uint64_t)W_LOCKING + 16u > head) break;
+        if (p + period + (uint64_t)W_HOP + 16u > head) break;
         rows += process_line(d);
         d->st.samples += period;
     }

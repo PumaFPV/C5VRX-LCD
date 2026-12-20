@@ -361,7 +361,7 @@ static void stats_service(void)
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
                "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu "
-               "relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
+               "rephase=%lu relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
@@ -370,7 +370,7 @@ static void stats_service(void)
                (unsigned long)s_st.max_us, (unsigned long)s_st.drops, s_st.last.tip, s_st.last.blank,
                s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
-               (unsigned long)s_synth_stalls, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
+               (unsigned long)s_synth_stalls, (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
                (unsigned long)t->locking_fail, (unsigned long)(in_rate / 1000u), (unsigned long)t->holes,
                (unsigned long)t->holes_dropped);
     /* OSD: channel, lock, sync %, fps */

@@ -204,3 +204,13 @@ pads, heap at boot without PSRAM.
   run one node ahead of the node being written: the decoder could read a node's stale tail. Now
   nodes count only when their owner bit is cleared (written back complete), in order; partial
   lengths get a histogram. Input release keeps one node of margin behind the active RX node.
+
+## 2026-12-20: run 17, no partial nodes; decoder re-phases on source jumps
+
+- With the owner-bit head: partial_nodes = 0 (the earlier ones were the bf0 artefact). TX lag 5-6
+  nodes (max 8 of 9). Picture "getting closer"; sync 40-65 %, ~30 relocks/s.
+- Capture 17 still has line-phase steps of ~+-140 samples every 5-7 lines; their origin is not yet
+  found (not output-node related, not input re-reads: no repeated stretches).
+- Decoder: after two missed syncs a wide search (+-192 samples); an edge at the same offset on two
+  lines in a row becomes the new phase (`rephase` in VSTAT). Board capture 17 on the host: 13 -> 95
+  of 201 lines found, relocks 1 -> 0. Host suite: all pass (dropouts case needed the 2-line check).

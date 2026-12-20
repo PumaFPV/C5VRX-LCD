@@ -79,6 +79,7 @@ typedef struct {
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
     uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */
     uint32_t relock_miss;    /* relocks: 60 lines in a row without a sync edge */
+    uint32_t rephase;        /* locked line phase re-taken from a wide search (source jumped) */
     uint32_t relock_lap;     /* relocks: the producer lapped the decoder by > 4 fields */
     uint32_t locking_fail;   /* LOCKING -> back to searching without reaching LOCKED */
     uint32_t holes, holes_dropped;
