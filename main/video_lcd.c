@@ -633,8 +633,12 @@ esp_err_t video_lcd_start(video_source_t src)
      * priority 2 the video task got 10% of the CPU and max_us 35 ms.) */
     if (!s_lcdq) s_lcdq = xQueueCreate(2u * BLOCKS + 4u, sizeof(lcd_item_t));
     static TaskHandle_t lcd_th;
-    if (!s_lcdq || (!lcd_th && xTaskCreate(lcd_task, "lcd", 3072, NULL, 5, &lcd_th) != pdPASS)) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(video_task, "video", 4096, NULL, 4, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
+    if (!s_lcdq || (!lcd_th && xTaskCreate(lcd_task, "lcd", 3072, NULL, 6, &lcd_th) != pdPASS)) return ESP_ERR_NO_MEM;
+    /* Priority 5 (run 27): at 4 the gain sentinel (4) time-sliced it out for
+     * whole 1 ms ticks and the demod ring lapped (~4000 lines/s lost). The
+     * sentinel now waits for the decoder's blocks (every 200 us tick when
+     * caught up; at most the 3 ms guard). */
+    if (xTaskCreate(video_task, "video", 4096, NULL, 5, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
     esp_timer_handle_t t;
     err = esp_timer_create(&ta, &t);

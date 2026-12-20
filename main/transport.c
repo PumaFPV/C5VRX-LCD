@@ -504,9 +504,10 @@ static esp_err_t prepare_rx(void)
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
 static esp_err_t prepare_tx(void)
 {
-    /* 64 KiB only if 48 KiB of internal RAM stay free for the receiver. */
+    /* 64 KiB only if 32 KiB of internal RAM stay free for the receiver
+     * (run 20 ran with heap_min 41 KB). */
     if (heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >= LB_RING_MAX &&
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= LB_RING_MAX + 49152u) {
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= LB_RING_MAX + 32768u) {
         s_demod_ring = heap_caps_aligned_alloc(64, LB_RING_MAX, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         if (s_demod_ring) s_lb_bytes = LB_RING_MAX;
     }

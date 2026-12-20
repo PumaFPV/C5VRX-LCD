@@ -295,3 +295,11 @@ pads, heap at boot without PSRAM.
   no-signal screen (at boot, before the first field), menu and bars through esp_lcd directly while
   the new LCD task used it; esp_lcd's SPI IO keeps unlocked state (in-flight transaction count), so
   a get_trans_result could wait forever. All lcd_panel entry points now take a recursive mutex.
+
+## 2026-12-20: run 27, LCD task works (lcd_drop 0); lines still lost
+
+- fps 20-26, sync ~50 %, lost ~4000 lines/s, lcd_drop 0, emit ~26 % (~11k cycles/row: the decode
+  itself). User: duplicated lines (lost lines leave old rows on screen).
+- Video at priority 4 shared time slices with the gain sentinel (4): 1 ms slices vs a 0.8 ms ring
+  (32 KiB: the 64 KiB rule wanted 48 KiB spare). Now video 5, LCD task 6; 64 KiB when 32 KiB stay
+  free. Trade-off: the sentinel waits up to the 3 ms guard under heavy decoding.
