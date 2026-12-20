@@ -357,3 +357,9 @@ pads, heap at boot without PSRAM.
   2 s at a window boundary.
 - Run 42: refresh did not help (black after the start screen, odd mostly-white frames later). DMA priority off by default again; to be switched on live.
 - Run 43: boot (priority off) good with some tearing; Pa 1 at 15 s -> black for good. The LCD's SPI TX starves under any RX priority above it. Pa 2: LCD TX 9 = radio RX 9 > loopback 5.
+
+## 2026-12-21: run 44, complete picture
+
+- Pa 2 (radio RX 9 = LCD SPI TX 9 > loopback 5) and the LCD at 80 MHz: user "complete and almost
+  perfect". 20 fps, sync 93-99 %, 0-85 lost lines/s, lcd_drop ~80/s (60 MHz: lcd_drop ~2000/s).
+  Both now the defaults. rx_overflow 74 over the run (to watch).
