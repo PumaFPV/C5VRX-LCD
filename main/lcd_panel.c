@@ -13,8 +13,6 @@
 #include "driver/spi_master.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
-#include "esp_lcd_io_spi.h"
-#include "esp_lcd_panel_io.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -22,19 +20,55 @@ static portMUX_TYPE s_mx_spin = portMUX_INITIALIZER_UNLOCKED;
 
 #define LCD_HOST SPI2_HOST
 #define LCD_MAX_BLOCK 8192u
-#define LCD_QUEUE 6
+#define LCD_POOL 8
 
-static esp_lcd_panel_io_handle_t s_io;
+/* spi_master directly (run 30: esp_lcd's tx_color acquires and releases the
+ * bus around every block, which waits for the previous one and cost ~25k
+ * cycles per transfer). Commands are polled after draining the queue; pixel
+ * blocks are queued and only counted done in the post callback. D/C comes
+ * from the transaction's user flags in the pre callback. */
+static spi_device_handle_t s_io;
+static spi_transaction_t s_pool[LCD_POOL];
+static unsigned s_pool_next, s_inflight;
+#define U_DC 1u
+#define U_COUNT 2u
 static lcd_settings_t s_set;
 static bool s_ready;
 static uint32_t s_io_hz;
 static volatile uint32_t s_done, s_queued;
 
-static bool IRAM_ATTR on_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
+static void IRAM_ATTR pre_cb(spi_transaction_t *t)
 {
-    (void)io; (void)e; (void)ctx;
-    ++s_done;
-    return false;
+    gpio_set_level(BOARD_LCD_DC_GPIO, ((uintptr_t)t->user & U_DC) ? 1 : 0);
+}
+
+static void IRAM_ATTR post_cb(spi_transaction_t *t)
+{
+    if ((uintptr_t)t->user & U_COUNT) ++s_done;
+}
+
+/* Collect finished queued transactions; all = wait for every one. */
+static void drain(bool all)
+{
+    spi_transaction_t *r;
+    while (s_inflight && spi_device_get_trans_result(s_io, &r, all ? portMAX_DELAY : 0) == ESP_OK) --s_inflight;
+}
+
+static esp_err_t poll_tx(const uint8_t *data, size_t len, bool dc)
+{
+    static DMA_ATTR uint8_t buf[16];
+    spi_transaction_t t = {0};
+    t.length = len * 8u;
+    t.user = (void *)(uintptr_t)(dc ? U_DC : 0u);
+    if (len <= 4u) {
+        t.flags = SPI_TRANS_USE_TXDATA;
+        memcpy(t.tx_data, data, len);
+    } else {
+        if (len > sizeof(buf)) return ESP_ERR_INVALID_SIZE;
+        memcpy(buf, data, len);
+        t.tx_buffer = buf;
+    }
+    return spi_device_polling_transmit(s_io, &t);
 }
 
 typedef struct { uint8_t cmd; uint8_t len; uint16_t delay_ms; uint8_t data[14]; } init_cmd_t;
@@ -78,7 +112,10 @@ void lcd_power(bool on)
 
 static esp_err_t cmd(uint8_t c, const uint8_t *data, size_t len)
 {
-    return esp_lcd_panel_io_tx_param(s_io, c, data, len);
+    drain(true);
+    esp_err_t err = poll_tx(&c, 1u, false);
+    if (err == ESP_OK && len) err = poll_tx(data, len, true);
+    return err;
 }
 
 static esp_err_t lcd_apply_u(const lcd_settings_t *s)
@@ -116,10 +153,13 @@ static esp_err_t lcd_init_u(const lcd_settings_t *s)
         };
         esp_err_t err = spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO);
         if (err != ESP_OK) return err;
+        const gpio_config_t dc = {.pin_bit_mask = 1ull << BOARD_LCD_DC_GPIO, .mode = GPIO_MODE_OUTPUT};
+        gpio_config(&dc);
     }
     if (s_io && s_io_hz != s->spi_hz) {
-        /* New SPI clock: recreate the panel IO (the queue must be idle). */
-        esp_lcd_panel_io_del(s_io);
+        /* New SPI clock: recreate the device (after the queue drained). */
+        drain(true);
+        spi_bus_remove_device(s_io);
         s_io = NULL;
     }
     if (!s_io) {
@@ -128,17 +168,15 @@ static esp_err_t lcd_init_u(const lcd_settings_t *s)
          * desynchronises the panel for good (seen on the first board run:
          * init ok, screen black). ST7789 continues a memory write across CS
          * pauses (MIPI DBI), so rows can still be separate transfers. */
-        const esp_lcd_panel_io_spi_config_t io = {
-            .cs_gpio_num = BOARD_LCD_CS_GPIO,
-            .dc_gpio_num = BOARD_LCD_DC_GPIO,
-            .spi_mode = 3,
-            .pclk_hz = s->spi_hz,
-            .trans_queue_depth = LCD_QUEUE,
-            .on_color_trans_done = on_done,
-            .lcd_cmd_bits = 8,
-            .lcd_param_bits = 8,
+        const spi_device_interface_config_t dev = {
+            .mode = 3,
+            .clock_speed_hz = (int)s->spi_hz,
+            .spics_io_num = BOARD_LCD_CS_GPIO,
+            .queue_size = LCD_POOL,
+            .pre_cb = pre_cb,
+            .post_cb = post_cb,
         };
-        esp_err_t err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io, &s_io);
+        esp_err_t err = spi_bus_add_device(LCD_HOST, &dev, &s_io);
         if (err != ESP_OK) return err;
         s_io_hz = s->spi_hz;
     }
@@ -165,17 +203,27 @@ static esp_err_t lcd_window_u(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h)
     const uint8_t ra[4] = {ya >> 8, ya & 255u, yb >> 8, yb & 255u};
     esp_err_t err = cmd(0x2A, ca, 4);
     if (err == ESP_OK) err = cmd(0x2B, ra, 4);
-    if (err == ESP_OK) err = esp_lcd_panel_io_tx_color(s_io, 0x2C, NULL, 0);
-    /* esp_lcd queues a zero-length data transaction behind the command and
-     * fires the done callback for it: count it so lcd_queue's tickets match. */
-    if (err == ESP_OK) ++s_queued;
+    if (err == ESP_OK) err = cmd(0x2C, NULL, 0);   /* memory write: the queued blocks follow */
     return err;
 }
 
 static uint32_t lcd_queue_u(const void *buf, uint32_t bytes)
 {
-    if (!s_io || bytes > LCD_MAX_BLOCK) return 0;
-    if (esp_lcd_panel_io_tx_color(s_io, -1, buf, bytes) != ESP_OK) return 0;
+    if (!s_io || !bytes || bytes > LCD_MAX_BLOCK) return 0;
+    drain(false);
+    if (s_inflight >= LCD_POOL) {
+        spi_transaction_t *r;
+        if (spi_device_get_trans_result(s_io, &r, portMAX_DELAY) == ESP_OK) --s_inflight;
+    }
+    /* FIFO: with fewer than LCD_POOL in flight, the next slot was collected */
+    spi_transaction_t *t = &s_pool[s_pool_next];
+    s_pool_next = (s_pool_next + 1u) % LCD_POOL;
+    memset(t, 0, sizeof(*t));
+    t->length = bytes * 8u;
+    t->tx_buffer = buf;
+    t->user = (void *)(uintptr_t)(U_DC | U_COUNT);
+    if (spi_device_queue_trans(s_io, t, portMAX_DELAY) != ESP_OK) return 0;
+    ++s_inflight;
     return ++s_queued;
 }
 
@@ -212,9 +260,9 @@ static esp_err_t lcd_test_pattern_u(void)
 }
 
 
-/* One user of esp_lcd at a time: the LCD sender task and the video task's
- * menu / no-signal / bars drawing both call in, and esp_lcd's SPI IO keeps
- * unlocked state (in-flight count; board run 26 hung with a black screen). */
+/* One user of the LCD at a time: the LCD sender task and the video task's
+ * menu / no-signal / bars drawing both call in (in-flight count and pool;
+ * board run 26 hung with a black screen without this). */
 static SemaphoreHandle_t s_mx;
 static void lk(void)
 {

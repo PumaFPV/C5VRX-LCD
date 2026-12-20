@@ -319,3 +319,10 @@ pads, heap at boot without PSRAM.
   indicative. User: repeated ("tiled") lines before the video starts.
 - draw_ui filled a block before waiting for it to be free: it overwrote blocks still being sent
   (since the LCD task). Fixed. LCD blocks 8 rows x 3 (same RAM), half the transfers.
+
+## 2026-12-20: run 30, start screen fixed; video still CPU-bound
+
+- fps 12-22, lost ~1100 lines/s, lcd_drop ~1200/s, IDLE 1.5 %, LCD task 13 % even with 8-row blocks.
+- lcd_panel now uses spi_master directly: commands polled after draining, pixel blocks queued from a
+  pool of 8 with D/C in the pre callback and done counting in the post callback. No bus
+  acquire/release per block (esp_lcd's tx_color did that and waited for the previous block).
