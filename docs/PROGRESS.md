@@ -326,3 +326,11 @@ pads, heap at boot without PSRAM.
 - lcd_panel now uses spi_master directly: commands polled after draining, pixel blocks queued from a
   pool of 8 with D/C in the pre callback and done counting in the post callback. No bus
   acquire/release per block (esp_lcd's tx_color did that and waited for the previous block).
+
+## 2026-12-20: runs 31/32, spi_master LCD; 80 MHz starves the loopback DMA
+
+- Run 31 (60 MHz): LCD task 12 %, lcd_drop ~1600/s (decoder rows 8 MB/s > SPI 7.5 MB/s): bottom of
+  the frame worse. Loopback lag already up to 8 of 9 nodes (3559 counts at 8; run 30: 193).
+- Run 32 (Pf 80): lcd_drop 0, LCD task 1 %, but decoder sync 35 % (receiver's own 89 %): SPI DMA
+  bandwidth pushed the loopback into lapping the radio ring.
+- GDMA arbitration priority: loopback 9, other RX channels 5, the rest (LCD SPI TX) 0.

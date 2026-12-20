@@ -168,9 +168,11 @@ void transport_lb_holes(int on) { s_lb_report_holes = on != 0; }
  * (out_bytes / in_bytes), so it lapped the RX ring (+139-sample jumps). The
  * receiver's own PARLIO channels use 32-byte bursts. */
 static volatile uint8_t s_lb_burst = 2;
+static void lb_apply_priority(void);
 static void lb_apply_burst(void)
 {
     const uint8_t b = s_lb_burst;
+    lb_apply_priority();
     if (s_lb_tx_ch >= 0) {
         AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.outdscr_burst_en_chn = b ? 1u : 0u;
         AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.out_data_burst_mode_sel_chn = b;
@@ -179,6 +181,18 @@ static void lb_apply_burst(void)
         AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.indscr_burst_en_chn = b ? 1u : 0u;
         AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.in_data_burst_mode_sel_chn = b;
     }
+}
+/* Run 32: with the LCD at 80 MHz its SPI DMA took enough AHB bandwidth that
+ * the loopback fell to 8 of 9 nodes behind the radio and lapped it (broken
+ * line sync). Arbitration priority: loopback highest, the radio's RX
+ * channels next, everything else (the LCD's SPI TX) stays at 0. */
+static void lb_apply_priority(void)
+{
+    for (int k = 0; k < (int)(sizeof(AHB_DMA.channel) / sizeof(AHB_DMA.channel[0])); ++k) {
+        if (k != s_lb_rx_ch) AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
+    }
+    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 9u;
+    if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 9u;
 }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
