@@ -186,9 +186,37 @@ static void capture_service(const video_feed_t *f, uint64_t head)
         if (s_cap.have) ++s_cap.gaps;
         s_cap.next = oldest;
     }
+    /* Copy in short chunks and check afterwards that the producer has not
+     * overwritten a chunk while it was copied (captures 15-18: the byte-wise
+     * copy to PSRAM took longer than a ring lap; the overwritten stretches
+     * looked like +-140-sample line jumps that were not in the stream). */
+    (void)head;
     const uint32_t mask = f->ring_samples - 1u;
-    while (s_cap.next < head && s_cap.have < s_cap.want)
-        s_cap.buf[s_cap.have++] = f->ring[(uint32_t)(s_cap.next++ & mask) * f->stride];
+    while (s_cap.have < s_cap.want) {
+        const uint64_t h = f->head();
+        const uint64_t old = h > f->ring_samples - 2048u ? h - (f->ring_samples - 2048u) : 0u;
+        if (s_cap.next < old) {
+            if (s_cap.have && s_cap.gaps < 16u) s_cap.gap_at[s_cap.gaps] = s_cap.have;
+            if (s_cap.have) ++s_cap.gaps;
+            s_cap.next = h > f->ring_samples / 4u ? h - f->ring_samples / 4u : 0u;
+        }
+        if (s_cap.next >= h) break;
+        uint64_t n = h - s_cap.next;
+        if (n > 1024u) n = 1024u;
+        if (n > s_cap.want - s_cap.have) n = s_cap.want - s_cap.have;
+        const uint64_t a = s_cap.next;
+        for (uint64_t i = 0; i < n; ++i) s_cap.buf[s_cap.have + i] = f->ring[(uint32_t)((a + i) & mask) * f->stride];
+        const uint64_t h2 = f->head();
+        if (h2 > a + f->ring_samples - 512u) {
+            /* possibly overwritten during the copy: drop it, record a gap */
+            if (s_cap.have && s_cap.gaps < 16u) s_cap.gap_at[s_cap.gaps] = s_cap.have;
+            if (s_cap.have) ++s_cap.gaps;
+            s_cap.next = h2 > f->ring_samples / 4u ? h2 - f->ring_samples / 4u : 0u;
+            continue;
+        }
+        s_cap.have += (uint32_t)n;
+        s_cap.next = a + n;
+    }
     if (s_cap.have >= s_cap.want) { s_cap.active = false; s_cap.ready = true; }
 }
 

@@ -214,3 +214,13 @@ pads, heap at boot without PSRAM.
 - Decoder: after two missed syncs a wide search (+-192 samples); an edge at the same offset on two
   lines in a row becomes the new phase (`rephase` in VSTAT). Board capture 17 on the host: 13 -> 95
   of 201 lines found, relocks 1 -> 0. Host suite: all pass (dropouts case needed the 2-line check).
+
+## 2026-12-20: run 18, 30 fps; the +-140 line jumps were a capture artefact
+
+- With the re-phase: fps 28-30, sync ~82 %, ~2 relocks/s, ~190 re-phases/s, lcd_drop ~600/s.
+  User: "much better, still not perfect but almost".
+- Captures 17/18: the jumps cluster mid-way between the capture's own gaps (every 15360 samples):
+  the byte-wise copy to PSRAM took longer than a ring lap and copied overwritten stretches. The
+  capture now copies 1024-sample chunks and drops (as a gap) any chunk the producer could have
+  overwritten meanwhile. Earlier capture-based conclusions (10-18) need re-checking.
+- LCD SPI default 40 -> 60 MHz (rows dropped at 30 fps; 80 MHz was clean on the board).

@@ -58,7 +58,7 @@ void lcd_default_settings(lcd_settings_t *s)
 {
     /* 25 fps of 284 x 240 RGB565 needs >= 27 Mbit/s: 40 MHz. Espressif's own
      * board files use 17-20 MHz (no video). Pf <MHz> changes it at runtime. */
-    s->spi_hz = 40000000u;
+    s->spi_hz = 60000000u;   /* 80 MHz showed no errors on the board; 60 keeps margin. 40 dropped rows at 30 fps */
     s->madctl = 0x60;   /* MV | MX: landscape, upright with the USB connector at the bottom (checked on the board) */
     s->x_off = 0;
     s->y_off = 0;
