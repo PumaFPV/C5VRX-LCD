@@ -54,7 +54,7 @@ static TaskHandle_t s_task;
 static video_source_t s_src;
 static cvbs_decoder_t *s_dec;
 static uint32_t lcd_cycles(void) { return (uint32_t)esp_cpu_get_cycle_count(); }
-static uint8_t s_dec_mem[2048] __attribute__((aligned(8)));
+static uint8_t s_dec_mem[2560] __attribute__((aligned(8)));
 static cvbs_config_t s_cfg;
 static const uint8_t *s_attached;
 
@@ -714,6 +714,15 @@ void video_lcd_command(const char *line)
     case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
     case 'z': s_decode_off = !s_decode_off; printf("VIDEO decode %s\n", s_decode_off ? "paused" : "running"); break;
+    case 'e': {
+        if (!s_dec) break;
+        static cvbs_event_t ev[CVBS_EV_N];
+        const unsigned n = cvbs_events(s_dec, ev, CVBS_EV_N);
+        printf("CVBS_EVENTS n=%u (kind parity coast k val line)\n", n);
+        for (unsigned i = 0; i < n; ++i)
+            printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
+        break;
+    }
     case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }
     case 'b': { const int b = atoi(line); transport_lb_burst(b); printf("LOOPBACK burst=%d (0 single .. 3 incr16)\n", b); break; }
     case 'h': { const int on = atoi(line) != 0; transport_lb_holes(on); printf("LOOPBACK holes=%d\n", on); break; }

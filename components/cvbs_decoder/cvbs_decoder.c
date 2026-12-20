@@ -85,6 +85,8 @@ struct cvbs_decoder {
     unsigned good, consec_miss, outliers;
     bool coast_field;            /* this field is not drawn: coast on the flywheel */
     uint32_t since_field;        /* lines processed since the last field start */
+    cvbs_event_t ev[CVBS_EV_N];
+    uint32_t ev_n;
     uint32_t frame_n;            /* wanted fields seen (frame_div) */
     int32_t hop_e;               /* wide-search candidate (q8, rel. to the flywheel), awaiting a 2nd line */
     bool hop_valid;
@@ -213,6 +215,21 @@ void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, 
 }
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d) { return &d->st; }
+
+static void ev_add(cvbs_decoder_t *d, uint8_t kind, int32_t val)
+{
+    cvbs_event_t *e = &d->ev[d->ev_n++ % CVBS_EV_N];
+    e->kind = kind; e->parity = d->parity; e->coast = d->coast_field;
+    e->k = (int16_t)d->k; e->val = (int16_t)val; e->line = d->st.lines;
+}
+
+unsigned cvbs_events(const cvbs_decoder_t *d, cvbs_event_t *out, unsigned max)
+{
+    const uint32_t n = d->ev_n < CVBS_EV_N ? d->ev_n : CVBS_EV_N;
+    unsigned c = 0;
+    for (uint32_t i = d->ev_n - n; i < d->ev_n && c < max; ++i) out[c++] = d->ev[i % CVBS_EV_N];
+    return c;
+}
 cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d) { return d->lock; }
 cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d) { return d->std; }
 uint8_t cvbs_parity(const cvbs_decoder_t *d) { return d->parity; }
@@ -642,6 +659,7 @@ static unsigned process_line(cvbs_decoder_t *d)
             d->consec_miss = 0;
             d->outliers = 0;
             ++d->st.rephase;
+            ev_add(d, 'R', e2 >> 8);
             ++d->fi.syncs_found; ++d->st.syncs_found;
             goto line_out;
         }
@@ -671,8 +689,10 @@ static unsigned process_line(cvbs_decoder_t *d)
         ++d->fi.syncs_missed; ++d->st.syncs_missed;
         ++d->consec_miss;
         if (d->consec_miss == 8u) d->w = W_LOCKING;
+        if (d->consec_miss == 3u) ev_add(d, 'M', d->lock);
         if (d->consec_miss >= 60u) {
             /* Sync lost for ~4 ms: back to acquisition. */
+            ev_add(d, 'L', 1);
             ++d->st.relocks;
             ++d->st.relock_miss;
             if (d->lock == CVBS_LOCKING) ++d->st.locking_fail;
@@ -735,6 +755,7 @@ line_out:;
                 d->voff_last = 0;
             }
             d->last_field_len = (uint32_t)(d->k - k_now);
+            if (off) ev_add(d, 'V', off);
             field_start(d, par, k_now, true);
             d->vcoast = 0;
         }
@@ -742,6 +763,7 @@ line_out:;
         /* No V-sync where expected: coast into the next field. */
         const uint8_t np = d->parity ^ 1u;
         const int32_t knew = d->k - (int32_t)d->t->lines_f[d->parity];
+        ev_add(d, 'C', d->vcoast);
         field_start(d, np, knew, false);
         if (++d->vcoast >= 4u) d->vlocked = false;
     }

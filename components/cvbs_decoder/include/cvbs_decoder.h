@@ -121,6 +121,18 @@ void cvbs_reconfigure(cvbs_decoder_t *d, const cvbs_config_t *cfg);
 void cvbs_reset_lock(cvbs_decoder_t *d);
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
+
+/* Event trace (diagnostics): the last CVBS_EV_N sync events. */
+#define CVBS_EV_N 32
+typedef struct {
+    uint8_t kind;      /* 'R' re-phase, 'V' field start detected, 'C' field coasted, 'M' miss burst start, 'L' relock */
+    uint8_t parity;
+    uint8_t coast;     /* in a field that is not drawn */
+    int16_t k;         /* line in the field */
+    int16_t val;       /* R: hop (samples); V: offset (lines); L: reason */
+    uint32_t line;     /* stats lines counter */
+} cvbs_event_t;
+unsigned cvbs_events(const cvbs_decoder_t *d, cvbs_event_t *out, unsigned max);   /* oldest first */
 cvbs_lock_t cvbs_lock_state(const cvbs_decoder_t *d);
 cvbs_standard_t cvbs_standard(const cvbs_decoder_t *d);
 /* Parity of the field being decoded (0 first, 1 second), valid while V-locked. */
