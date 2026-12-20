@@ -356,3 +356,4 @@ pads, heap at boot without PSRAM.
   The LCD task now re-sends sleep out / normal mode / format / MADCTL / invert / display on every
   2 s at a window boundary.
 - Run 42: refresh did not help (black after the start screen, odd mostly-white frames later). DMA priority off by default again; to be switched on live.
+- Run 43: boot (priority off) good with some tearing; Pa 1 at 15 s -> black for good. The LCD's SPI TX starves under any RX priority above it. Pa 2: LCD TX 9 = radio RX 9 > loopback 5.

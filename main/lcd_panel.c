@@ -140,7 +140,7 @@ static esp_err_t lcd_init_u(const lcd_settings_t *s)
     const int prio = transport_lb_priority_get();
     if (prio) transport_lb_priority(0);
     const esp_err_t err = lcd_init_body(s);
-    if (prio) transport_lb_priority(1);
+    if (prio) transport_lb_priority(prio);
     return err;
 }
 

@@ -203,11 +203,20 @@ static void lb_apply_priority(void)
      * showed a black panel while the decoder reported good frames (the SPI
      * sends zeros when its DMA is starved). TX channels all stay equal at 0;
      * only the RX side is ordered: radio 9 > loopback 5 > rest 0. */
+    if (s_lb_prio == 2u) {
+        /* Run 43: Pa 1 (radio RX 9, loopback RX 5, every TX 0) blacked the
+         * panel: one arbiter for both directions, the LCD's SPI TX starved.
+         * Mode 2: the LCD's TX (every TX but the loopback's) as high as the
+         * radio; the loopback 5. The LCD averages only ~4 MB/s. */
+        for (int k = 0; k < nch; ++k)
+            if (k != s_lb_tx_ch) AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 9u;
+        if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 5u;
+    }
     if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 5u;
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
 int transport_lb_priority_get(void) { return s_lb_prio; }
-void transport_lb_priority(int on) { s_lb_prio = on ? 1u : 0u; lb_apply_priority(); }
+void transport_lb_priority(int on) { s_lb_prio = (uint8_t)(on < 0 ? 0 : on > 2 ? 2 : on); lb_apply_priority(); }
 void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
 static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
 static uint32_t s_lb_partial_hist[5];      /* short node lengths: 0, <512, <1024, <1536, <2048 */

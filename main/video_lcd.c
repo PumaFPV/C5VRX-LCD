@@ -717,7 +717,7 @@ void video_lcd_command(const char *line)
     case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
     case 'z': s_decode_off = !s_decode_off; printf("VIDEO decode %s\n", s_decode_off ? "paused" : "running"); break;
-    case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d\n", a ? 1 : 0); break; }
+    case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }
     case 'b': { const int b = atoi(line); transport_lb_burst(b); printf("LOOPBACK burst=%d (0 single .. 3 incr16)\n", b); break; }
     case 'h': { const int on = atoi(line) != 0; transport_lb_holes(on); printf("LOOPBACK holes=%d\n", on); break; }
     case 'q': { const int m = atoi(line) < 0 ? 0 : atoi(line) > 2 ? 2 : atoi(line); transport_lb_mode(m);
