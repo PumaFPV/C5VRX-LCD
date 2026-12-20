@@ -269,3 +269,11 @@ pads, heap at boot without PSRAM.
 - Cycle counters (at the stalled 80 MHz): find_edge 9-22 % of the CPU, emit_row 1-6 %, acquire ~0.
   find_edge now reads with 32-bit offsets; the +-192 wide search runs on the 2nd/3rd missed line and
   then every 8th (not every missed line).
+
+## 2026-12-20: run 24, CPU-bound: draw every 2nd frame
+
+- 60 MHz again: fps 14-19, sync 62-77 %, lost ~2400 lines/s, relocks ~15/s. Cycle split: emit_row
+  (incl. the LCD row callback) ~25 %, find_edge ~11 %, acquire 8-19 %; receiver tasks ~50 %, idle 3 %.
+  The decoder cannot do every line plus 30 rows-fields/s; lost lines tear the picture.
+- cfg.frame_div: draw every Nth wanted field, coast the others on the flywheel like the undrawn
+  parity. Board default 2 (<= 15 fps), `Pv <1..4>` switches live. Host suite unchanged (default 0).

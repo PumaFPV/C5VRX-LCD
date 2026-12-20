@@ -49,6 +49,7 @@ typedef struct {
      * A display slower than 50 fields/s draws one parity (no interlace bob)
      * and the decoder skips the other field's rows entirely. */
     uint8_t field_mask;
+    uint8_t frame_div;       /* draw every Nth wanted field (0/1 = all); the rest coast like unwanted ones */
     /* Samples scanned per cvbs_process call while searching for sync
      * (0 = all). Searching costs ~12 cycles a sample on an ESP32-C5, too
      * much to run at 20 MS/s; a lock needs only a few consecutive lines,

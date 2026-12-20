@@ -83,6 +83,8 @@ struct cvbs_decoder {
     int64_t period_q8;
     int w;                       /* search half-width */
     unsigned good, consec_miss, outliers;
+    bool coast_field;            /* this field is not drawn: coast on the flywheel */
+    uint32_t frame_n;            /* wanted fields seen (frame_div) */
     int32_t hop_e;               /* wide-search candidate (q8, rel. to the flywheel), awaiting a 2nd line */
     bool hop_valid;
 
@@ -528,6 +530,10 @@ static void field_start(cvbs_decoder_t *d, uint8_t parity, int32_t k_now, bool d
         begin_field(d);
     }
     d->parity = parity;
+    {
+        const bool wanted = !d->cfg.field_mask || (d->cfg.field_mask >> parity) & 1u;
+        d->coast_field = !wanted || (d->cfg.frame_div > 1u && (d->frame_n++ % d->cfg.frame_div) != 0u);
+    }
     d->k = k_now;
     if (detected) {
         /* Standard from the field length (AUTO only). */
@@ -546,7 +552,7 @@ static unsigned process_line(cvbs_decoder_t *d)
      * end, where the vertical sync search resumes. Halves the sync cost when
      * one parity is drawn; the PI loop re-acquires the phase within a few
      * lines (outliers > 8 samples drop it to LOCKING, W = 48). */
-    if (d->cfg.field_mask && d->vlocked && d->lock == CVBS_LOCKED && !((d->cfg.field_mask >> d->parity) & 1u) &&
+    if (d->coast_field && d->vlocked && d->lock == CVBS_LOCKED &&
         d->k >= 6 && d->k + 12 < (int32_t)d->t->lines_f[d->parity]) {
         ++d->k;
         ++d->fi.lines;
@@ -706,7 +712,7 @@ line_out:;
             d->blank_q8 += (porch - d->blank_q8) >> 4;
         }
     }
-    const bool wanted = !d->cfg.field_mask || (d->cfg.field_mask >> d->parity) & 1u;
+    const bool wanted = !d->coast_field;
     if (active && wanted && d->vlocked && d->lock != CVBS_UNLOCKED)
         rows = output_line(d, (unsigned)(d->k - fk), line_q8);
 

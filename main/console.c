@@ -210,7 +210,7 @@ static void help(void)
            "  ` reboot to USB download (flashing)\n");
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
     printf("C5VRX-LCD port: P + line: Pg grab, Pr <KiB> raw capture, Ps stats, Pt LCD test, Pf <MHz> LCD clock, Pk LCD re-init, Pc task CPU, Po <x> <y> offsets, Pm <hex> MADCTL,\n"
-           "  Pi invert, Pl letterbox, Pd OSD, Pp <mask> fields, Px <n|l|b> filter, Pn <codes> synth noise,\n  Pq <0..2> loopback feed mode, Ph <0|1> holes, Pb <0..3> loopback DMA burst, Pz decoder pause\n");
+           "  Pi invert, Pl letterbox, Pd OSD, Pp <mask> fields, Px <n|l|b> filter, Pn <codes> synth noise,\n  Pq <0..2> loopback feed mode, Ph <0|1> holes, Pb <0..3> loopback DMA burst, Pz decoder pause, Pv <1..4> draw every Nth frame\n");
 #endif
 }
 

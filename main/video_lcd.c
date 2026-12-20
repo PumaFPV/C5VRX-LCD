@@ -560,7 +560,7 @@ esp_err_t video_lcd_start(video_source_t src)
         return ESP_ERR_NO_MEM;
     }
     s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
-                            .hcrop_permille = 0, .field_mask = 1, .acq_budget = 1024,
+                            .hcrop_permille = 0, .field_mask = 1, .frame_div = 2, .acq_budget = 1024,
                             .cycles = lcd_cycles};
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
     cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
@@ -646,6 +646,7 @@ void video_lcd_command(const char *line)
     case 'k': s_reinit_hz = 0; s_reinit = true; printf("LCD re-init\n"); break;
     case 'l': s_letterbox = !s_letterbox; s_reconfig = true; printf("LETTERBOX %u\n", s_letterbox); break;
     case 'd': s_osd = !s_osd; printf("OSD %u\n", s_osd); break;
+    case 'v': { unsigned n = (unsigned)atoi(line); if (n < 1u) n = 1u; if (n > 4u) n = 4u; s_cfg.frame_div = (uint8_t)n; s_reconfig = true; printf("FRAME_DIV %u (draw every %u. frame)\n", n, n); break; }
     case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
     case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
         s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
