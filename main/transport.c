@@ -199,7 +199,10 @@ static void lb_apply_priority(void)
     /* Run 37 (all but the radio at 5): the loopback fell 8 nodes behind and
      * lapped. Back to the run-35 order; the LCD init path turns this off
      * while it talks to the panel (run 35: init starved at 0, black panel). */
-    if (s_lb_tx_ch >= 0) AHB_DMA.channel[s_lb_tx_ch].out.out_pri.tx_pri_chn = 5u;
+    /* Runs 33/35/38: every run with the LCD's SPI TX below the loopback TX
+     * showed a black panel while the decoder reported good frames (the SPI
+     * sends zeros when its DMA is starved). TX channels all stay equal at 0;
+     * only the RX side is ordered: radio 9 > loopback 5 > rest 0. */
     if (s_lb_rx_ch >= 0) AHB_DMA.channel[s_lb_rx_ch].in.in_pri.rx_pri_chn = 5u;
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }

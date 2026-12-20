@@ -863,6 +863,15 @@ unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
             d->prev_b1 = d->prev_b2 = d->pp_b2 = 0;
             continue;
         }
+        /* Sanity (board runs 37/38: seconds LOCKED with no line processed,
+         * the flywheel ahead of the data or its period off): relock. */
+        if (p > head + ring || period < 400u || period > 3000u) {
+            ++d->st.relocks;
+            ++d->st.relock_lap;
+            cvbs_reset_lock(d);
+            d->scan = head > ACQ_FRESH ? head - ACQ_FRESH : 0u;
+            continue;
+        }
         if (p + period + (uint64_t)W_HOP + 16u > head) break;
         rows += process_line(d);
         d->st.samples += period;

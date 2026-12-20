@@ -344,3 +344,7 @@ pads, heap at boot without PSRAM.
 - Run 37 (all but radio at 5): black; the loopback lagged 8 nodes and lapped, the decoder sat
   LOCKED with no lines. Back to radio 9 > loopback 5 > LCD 0; lcd_init drops the priority while it
   talks to the panel.
+- Run 38: decoder good at 80 MHz (28 fps, sync 99 %, lcd_drop 0) but the panel black. Every run
+  with the LCD SPI TX below the loopback TX (33/35/38) was black: starved SPI DMA sends zeros.
+  TX channels now all equal (0); RX ordered radio 9 > loopback 5. Decoder: seconds LOCKED with no
+  line processed (runs 37/38): relock when the flywheel is a ring ahead or its period is off.
