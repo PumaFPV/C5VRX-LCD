@@ -383,3 +383,10 @@ pads, heap at boot without PSRAM.
   seen as a re-phase), demod ring 32 KiB. firmware/shuttle_prev holds the run-52 build.
 - Run 53: 59.75 KiB radio ring much worse (loopback trailed across the whole ring, still lapped; 32 KiB demod ring lost ~2000 lines/s). Reverted.
 - Run 54: 80 MHz every frame best (sync 97-99 %, lost ~0-80/s, ~25 re-phases/s); 60 MHz: lcd_drop ~2000/s, lost ~1000/s, many tears. (Pv 2 was not reached: log too short.) The BitScrambler has no clock control; remaining lever: its [D,D] output doubles the loopback write traffic.
+
+## 2026-12-21: single-byte demod output
+
+- main/d32s.bsasm: D32-R2 with "write 8" (the code byte only) instead of "write 16" ([D,D]); the
+  loopback writes 20 MB/s instead of 40. Demod logic and table unchanged. Feed stride 1 (the 64 KiB
+  demod ring now holds 3.3 ms). firmware/shuttle_prev holds the run-54 build.
+- 100 MHz LCD: not available (GPSPI clock from PLL 160 MHz: 80 MHz is the top step).

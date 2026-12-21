@@ -57,7 +57,14 @@ BITSCRAMBLER_PROGRAM(s_u50p64, "u50p64");
  * table: sample A's angle in 32 sectors, the tracked sector as state, a full
  * step inside the video window and 0.7 of a step outside it (clicks); the
  * advance made is the DAC code; five token bits. */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+/* LCD port: the same program writing one byte per sample (main/d32s.bsasm). */
+BITSCRAMBLER_PROGRAM(s_d32, "d32s");
+#define LB_BPS 1u   /* demod ring bytes per sample */
+#else
 BITSCRAMBLER_PROGRAM(s_d32, "d32");
+#define LB_BPS 2u
+#endif
 static bool s_started;
 static uint8_t s_demod = TRANSPORT_DEMOD_DEFAULT, s_verified_demod = TRANSPORT_DEMOD_P64;
 static const void *demod_program(uint8_t d)
@@ -238,7 +245,7 @@ static uint64_t lb_head(void)
     portENTER_CRITICAL_SAFE(&s_lb_mux);
     const uint64_t bytes = s_lb_out_total;
     portEXIT_CRITICAL_SAFE(&s_lb_mux);
-    return bytes / 2u;
+    return bytes / LB_BPS;
 }
 /* Output nodes the DMA closed short (it does so around every TX restart):
  * the rest of such a node is stale ring data, the stream continues in the
@@ -263,7 +270,7 @@ static unsigned lb_holes(uint32_t *seen, uint64_t *at, uint32_t *len, unsigned m
     portEXIT_CRITICAL_SAFE(&s_lb_mux);
     return k;
 }
-static video_feed_t s_lb_feed = {.ring_samples = RAW_RING_BYTES / 2u, .stride = 2u, .head = lb_head, .holes = lb_holes};
+static video_feed_t s_lb_feed = {.ring_samples = RAW_RING_BYTES / LB_BPS, .stride = LB_BPS, .head = lb_head, .holes = lb_holes};
 const video_feed_t *transport_demod_feed(void) { return s_demod_ring && s_lb_starts ? &s_lb_feed : NULL; }
 
 static void lb_find_channels(void)
@@ -312,8 +319,8 @@ static esp_err_t lb_start(void)
     const uint64_t before = s_lb_out_total;
     s_lb_out_total = (s_lb_out_total + s_lb_bytes - 1u) / s_lb_bytes * s_lb_bytes;
     if (s_lb_out_total > before) {
-        s_lb_hole_at[s_lb_hole_n % LB_HOLES] = (before + 1u) / 2u;
-        s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(s_lb_out_total / 2u - (before + 1u) / 2u);
+        s_lb_hole_at[s_lb_hole_n % LB_HOLES] = (before + LB_BPS - 1u) / LB_BPS;
+        s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(s_lb_out_total / LB_BPS - (before + LB_BPS - 1u) / LB_BPS);
         ++s_lb_hole_n;
     }
     s_lb_out_idx = 0;
@@ -563,7 +570,7 @@ static esp_err_t prepare_tx(void)
     }
     if (s_demod_ring) memset(s_demod_ring, 0, s_lb_bytes);
     s_lb_feed.ring = s_demod_ring;
-    s_lb_feed.ring_samples = s_lb_bytes / 2u;
+    s_lb_feed.ring_samples = s_lb_bytes / LB_BPS;
     esp_err_t err = bitscrambler_loopback_create(&s_bs, SOC_BITSCRAMBLER_ATTACH_UHCI, LB_NODE);
     if (err != ESP_OK) return err;
     s_bs_enabled = true;   /* loopback_create enabled it */
