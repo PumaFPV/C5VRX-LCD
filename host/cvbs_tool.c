@@ -22,6 +22,7 @@
 
 typedef struct {
     uint8_t *img; unsigned w, h;
+    uint8_t *rgb; const cvbs_decoder_t *dec;
     const char *pgm; unsigned first, last;
     FILE *stats;
     unsigned fields;
@@ -31,6 +32,18 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
 {
     host_t *h = ctx;
     if (row < h->h) memcpy(h->img + (size_t)row * h->w, px, width);
+    if (h->rgb && row < h->h) {
+        unsigned cells;
+        const int16_t *c = cvbs_row_chroma(h->dec, &cells);
+        uint8_t *o = h->rgb + (size_t)row * h->w * 3u;
+        for (unsigned i = 0; i < width; ++i) {
+            const int y = px[i], u = c ? c[2 * (i / 4u)] : 0, v = c ? c[2 * (i / 4u) + 1] : 0;
+            int r = y + (1140 * v) / 1000, g = y - (395 * u + 581 * v) / 1000, b = y + (2032 * u) / 1000;
+            o[3 * i] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+            o[3 * i + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+            o[3 * i + 2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+        }
+    }
 }
 
 static void on_field(void *ctx, const cvbs_field_info_t *f)
@@ -51,6 +64,15 @@ static void on_field(void *ctx, const cvbs_field_info_t *f)
             fprintf(o, "P5\n%u %u\n255\n", h->w, h->h);
             fwrite(h->img, 1, (size_t)h->w * h->h, o);
             fclose(o);
+        }
+        if (h->rgb) {
+            snprintf(name, sizeof(name), "%s_%05u.ppm", h->pgm, (unsigned)f->field);
+            o = fopen(name, "wb");
+            if (o) {
+                fprintf(o, "P6\n%u %u\n255\n", h->w, h->h);
+                fwrite(h->rgb, 1, (size_t)h->w * h->h * 3u, o);
+                fclose(o);
+            }
         }
     }
     ++h->fields;
@@ -83,6 +105,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--height")) { cfg.height = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--crop")) { cfg.hcrop_permille = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--acq-budget")) { cfg.acq_budget = (uint32_t)atoi(v); ++i; }
+        else if (!strcmp(a, "--colour")) { cfg.colour = (uint8_t)atoi(v); ++i; }
         else if (!strcmp(a, "--field-mask")) { cfg.field_mask = (uint8_t)atoi(v); ++i; }
         else if (!strcmp(a, "--filter")) {
             cfg.filter = !strcmp(v, "nearest") ? CVBS_FILTER_NEAREST : !strcmp(v, "box") ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR; ++i;
@@ -109,11 +132,13 @@ int main(int argc, char **argv)
     }
     h.w = cfg.width; h.h = cfg.height;
     h.img = calloc((size_t)h.w * h.h, 1);
+    if (cfg.colour) h.rgb = calloc((size_t)h.w * h.h, 3u);
     if (stats_path) { h.stats = fopen(stats_path, "w"); if (!h.stats) { perror(stats_path); return 1; } }
 
     uint8_t *ringbuf = calloc((size_t)ring * stride, 1);
     void *mem = malloc(cvbs_decoder_size());
     cvbs_decoder_t *d = cvbs_init(mem, &cfg);
+    h.dec = d;
     cvbs_set_callbacks(d, on_row, on_field, &h);
     cvbs_attach(d, ringbuf, ring, (uint8_t)stride, 0);
 

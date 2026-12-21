@@ -110,7 +110,9 @@ struct cvbs_decoder {
     uint64_t hole_at[CVBS_MAX_HOLES]; uint32_t hole_len[CVBS_MAX_HOLES];
     unsigned hole_r, hole_n;     /* queue */
     uint8_t row[CVBS_MAX_WIDTH];
-    uint8_t lut2[512];           /* gray for the sum of two samples (fast emit path) */
+    uint8_t lut2[512];
+    int16_t chroma[2 * ((CVBS_MAX_WIDTH + 3) / 4)];
+    bool chroma_ok;           /* gray for the sum of two samples (fast emit path) */
     int32_t lut_blank, lut_gain; /* what lut2 was built for */
     uint32_t step_q16, crop_q16;
     uint16_t box_n;
@@ -215,6 +217,77 @@ void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, 
 }
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d) { return &d->st; }
+
+const int16_t *cvbs_row_chroma(const cvbs_decoder_t *d, unsigned *cells)
+{
+    if (cells) *cells = (d->cfg.width + 3u) / 4u;
+    return d->chroma_ok ? d->chroma : NULL;
+}
+
+/* ---- NTSC chroma (research/colour/ntsc_colour.py on board capture
+ * colour1: burst ~3.9 codes peak against ~0.3 noise) ---- */
+#define FSC_STEP 768700563u          /* 2^32 * 3.579545 MHz / 20 MHz */
+static const int8_t k_cos[64] = {    /* cos(2 pi i / 64) * 127 */
+    127, 126, 125, 122, 117, 112, 106, 98, 90, 81, 71, 60, 49, 37, 25, 12,
+    0, -12, -25, -37, -49, -60, -71, -81, -90, -98, -106, -112, -117, -122, -125, -126,
+    -127, -126, -125, -122, -117, -112, -106, -98, -90, -81, -71, -60, -49, -37, -25, -12,
+    0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126};
+#define BURST_A 112u                  /* 5.6 us after the sync edge */
+#define BURST_N 40u                   /* 2 us, ~7 cycles */
+#define CELL_N 6u                     /* ~1 cycle per chroma cell */
+
+/* p: the line's samples (stride 1, no wrap), b32: absolute index of p[0]. */
+static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32_t x, uint32_t step, int32_t gain_q16)
+{
+    d->chroma_ok = false;
+    /* burst: correlate with e^{-j phase}, DC removed */
+    int32_t s0 = 0;
+    for (unsigned k = 0; k < BURST_N; ++k) s0 += p[BURST_A + k];
+    const int32_t dc = (s0 * 16) / (int32_t)BURST_N;      /* Q4 */
+    int32_t bi = 0, bq = 0;
+    uint32_t ph = (b32 + BURST_A) * FSC_STEP;
+    for (unsigned k = 0; k < BURST_N; ++k, ph += FSC_STEP) {
+        const int32_t s = ((int32_t)p[BURST_A + k] << 4) - dc;
+        bi += s * k_cos[ph >> 26];
+        bq -= s * k_cos[((ph >> 26) + 48u) & 63u];        /* -sin = cos(x + 3pi/2) */
+    }
+    /* |burst|: alpha-max-beta-min */
+    const int32_t ai = bi < 0 ? -bi : bi, aq = bq < 0 ? -bq : bq;
+    const int32_t mag = (ai > aq ? ai : aq) + ((ai > aq ? aq : ai) * 3 >> 3);
+    /* burst amplitude in codes = 2 * mag / (N * 127 * 16); need >= ~1 code */
+    if (mag < (int32_t)(BURST_N * 127u * 16u / 2u)) return;
+    /* rotation that puts the burst at 180 deg: -conj(b)/|b|, Q14 */
+    const int32_t rc = -(int32_t)(((int64_t)bi << 14) / mag), rs = (int32_t)(((int64_t)bq << 14) / mag);
+    /* chroma (codes) -> gray units: gain_q16 >> 8 per code (levels are Q8);
+     * the demod passes 3.58 MHz at ~0.77 (burst 3.9 of ~5): / 0.77;
+     * correlation over CELL_N samples with 127 * 16 scaling: * 2 / (N*127*16). */
+    const int64_t k_q30 = ((int64_t)gain_q16 * d->cfg.colour * 2 * 100 << 30) /
+                          ((int64_t)77 * CELL_N * 127 * 16 * 16 * 256);
+    const unsigned cells = (d->cfg.width + 3u) / 4u;
+    for (unsigned j = 0; j < cells; ++j) {
+        const uint32_t xc = x + (4u * j + 2u) * step;     /* cell centre, Q16 samples */
+        const uint32_t o = (xc >> 16) - CELL_N / 2u;
+        int32_t sum = 0;
+        for (unsigned k = 0; k < CELL_N; ++k) sum += p[o + k];
+        const int32_t cdc = (sum * 16) / (int32_t)CELL_N;
+        int32_t ci = 0, cq = 0;
+        uint32_t cph = (b32 + o) * FSC_STEP;
+        for (unsigned k = 0; k < CELL_N; ++k, cph += FSC_STEP) {
+            const int32_t s = ((int32_t)p[o + k] << 4) - cdc;
+            ci += s * k_cos[cph >> 26];
+            cq -= s * k_cos[((cph >> 26) + 48u) & 63u];
+        }
+        /* rotate: (ci + j cq) * (rc + j rs) */
+        const int32_t u = (int32_t)(((int64_t)ci * rc - (int64_t)cq * rs) >> 14);
+        const int32_t v = (int32_t)(((int64_t)ci * rs + (int64_t)cq * rc) >> 14);
+        int32_t U = (int32_t)(((int64_t)u * k_q30) >> 30), V = (int32_t)(((int64_t)v * k_q30) >> 30);
+        U = U > 255 ? 255 : U < -255 ? -255 : U;
+        V = V > 255 ? 255 : V < -255 ? -255 : V;
+        d->chroma[2 * j] = (int16_t)U;
+        d->chroma[2 * j + 1] = (int16_t)V;
+    }
+    d->chroma_ok = true;
+}
 
 static void ev_add(cvbs_decoder_t *d, uint8_t kind, int32_t val)
 {
@@ -510,8 +583,13 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
             }
         }
         d->st.reads += 2u * w;
+        d->chroma_ok = false;
+        if (d->cfg.colour && d->std == CVBS_STD_NTSC && st == 1u &&
+            (b32 & mask) + ((x + (w + 3u) * step) >> 16) + CELL_N + BURST_A + BURST_N <= mask)
+            chroma_row(d, p, b32, (uint32_t)((start_q8 & 255u) << 8) + ((uint32_t)d->t->active_start << 16) + d->crop_q16, step, gain_q16);
         goto emitted;
     }
+    d->chroma_ok = false;
     switch (d->cfg.filter) {
     case CVBS_FILTER_NEAREST:
         for (unsigned i = 0; i < w; ++i, x += step) {

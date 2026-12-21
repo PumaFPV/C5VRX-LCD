@@ -51,6 +51,9 @@ typedef struct {
     uint8_t field_mask;
     uint32_t lap_samples;    /* producer's input ring in output samples (0: none): a lap of it skips that much signal */
     uint8_t frame_div;       /* draw every Nth wanted field (0/1 = all); the rest coast like unwanted ones */
+    /* NTSC colour: 0 off, else the saturation in 1/16 (16 = nominal). Each
+     * row then also gets chroma (cvbs_row_chroma), one U/V pair per 4 pixels. */
+    uint8_t colour;
     /* Samples scanned per cvbs_process call while searching for sync
      * (0 = all). Searching costs ~12 cycles a sample on an ESP32-C5, too
      * much to run at 20 MS/s; a lock needs only a few consecutive lines,
@@ -122,6 +125,11 @@ void cvbs_reconfigure(cvbs_decoder_t *d, const cvbs_config_t *cfg);
 void cvbs_reset_lock(cvbs_decoder_t *d);
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
+
+/* During the row callback: the row's chroma, U and V interleaved per 4-pixel
+ * cell in gray units (Y 0..255 scale), or NULL (colour off, PAL, a row on
+ * the slow path, or no burst). *cells = width / 4 (rounded up). */
+const int16_t *cvbs_row_chroma(const cvbs_decoder_t *d, unsigned *cells);
 
 /* Event trace (diagnostics): the last CVBS_EV_N sync events. */
 #define CVBS_EV_N 32

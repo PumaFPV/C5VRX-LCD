@@ -206,10 +206,18 @@ static void capture_service(const video_feed_t *f, uint64_t head)
         }
         if (s_cap.next >= h) break;
         uint64_t n = h - s_cap.next;
-        if (n > 1024u) n = 1024u;
+        if (n > 4096u) n = 4096u;
         if (n > s_cap.want - s_cap.have) n = s_cap.want - s_cap.have;
         const uint64_t a = s_cap.next;
-        for (uint64_t i = 0; i < n; ++i) s_cap.buf[s_cap.have + i] = f->ring[(uint32_t)((a + i) & mask) * f->stride];
+        if (f->stride == 1u) {
+            /* memcpy (the byte loop into PSRAM fell behind the ring: a gap
+             * every ~60 k samples in capture colour1) */
+            const uint32_t o = (uint32_t)(a & mask), first = (uint32_t)n <= mask + 1u - o ? (uint32_t)n : mask + 1u - o;
+            memcpy(s_cap.buf + s_cap.have, f->ring + o, first);
+            if (first < n) memcpy(s_cap.buf + s_cap.have + first, f->ring, (size_t)(n - first));
+        } else {
+            for (uint64_t i = 0; i < n; ++i) s_cap.buf[s_cap.have + i] = f->ring[(uint32_t)((a + i) & mask) * f->stride];
+        }
         const uint64_t h2 = f->head();
         if (h2 > a + f->ring_samples - 512u) {
             /* possibly overwritten during the copy: drop it, record a gap */
@@ -331,7 +339,26 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
         src = s_row_copy;
     }
     uint16_t *dst = s_block[s_cur] + s_rows_in_block * W;
-    for (unsigned i = 0; i < width; ++i) dst[i] = s_lut[src[i]];
+    unsigned cells = 0;
+    const int16_t *c = s_cfg.colour && src == px ? cvbs_row_chroma(s_dec, &cells) : NULL;
+    if (c) {
+        /* YUV -> RGB565 per 4-pixel chroma cell (the OSD rows stay gray) */
+        for (unsigned j = 0, i = 0; j < cells && i < width; ++j) {
+            const int u = c[2 * j], v = c[2 * j + 1];
+            const int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
+            for (unsigned e = i + 4u < width ? i + 4u : width; i < e; ++i) {
+                const int y = src[i];
+                int r = y + dr, g = y + dg, b = y + db;
+                r = r < 0 ? 0 : r > 255 ? 255 : r;
+                g = g < 0 ? 0 : g > 255 ? 255 : g;
+                b = b < 0 ? 0 : b > 255 ? 255 : b;
+                const uint16_t px565 = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+                dst[i] = (uint16_t)((px565 >> 8) | (px565 << 8));
+            }
+        }
+    } else {
+        for (unsigned i = 0; i < width; ++i) dst[i] = s_lut[src[i]];
+    }
     if (s_grab_band >= 0) {
         const unsigned b0 = (unsigned)s_grab_band * s_grab_band_rows;
         if (row >= b0 && row < b0 + s_grab_band_rows) {
@@ -723,6 +750,15 @@ void video_lcd_command(const char *line)
         printf("CVBS_EVENTS n=%u (kind parity coast k val line)\n", n);
         for (unsigned i = 0; i < n; ++i)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
+        break;
+    }
+    case 'u': {   /* colour: Pu <saturation/16>, 0 = off */
+        int k = atoi(line);
+        if (k < 0) k = 0;
+        if (k > 64) k = 64;
+        s_cfg.colour = (uint8_t)k;
+        s_reconfig = true;
+        printf("COLOUR %d (saturation %d/16, NTSC only; 0 off)\n", k, k);
         break;
     }
     case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }

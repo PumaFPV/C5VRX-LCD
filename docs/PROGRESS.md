@@ -392,3 +392,13 @@ pads, heap at boot without PSRAM.
 - 100 MHz LCD: not available (GPSPI clock from PLL 160 MHz: 80 MHz is the top step).
 - Run 55: user "crystal clear". 30 fps, sync 99.9-100 %, 0 lost lines, 0 dropped LCD rows, no new re-phases (no loopback laps). Loopback lag still 5-7 of 9 nodes typical: headroom is small, watch it.
 - Colour feasibility (research/colour/ntsc_colour.py, host): capture 19 burst 2.6 codes peak (whole would be ~6.5: the demod attenuates 3.58 MHz ~8 dB), off-frequency 0.46. With a per-line burst reference the old capture decodes to consistent green/brown + blue areas. Needs a fresh long capture of a colourful scene.
+
+## 2026-12-21: NTSC colour, first board build
+
+- Capture colour1 (1 MiB): the host prototype decodes recognisable colour (red, blue, skin, yellow);
+  burst 3.85 codes peak (~5 expected: ~0.77 at 3.58 MHz), off-frequency 0.26.
+- Decoder: cfg.colour (saturation/16). Per row on the fast path: burst correlation (40 samples,
+  absolute-index subcarrier phase, per-line reference), chroma U/V per 4-pixel cell from a 6-sample
+  (~1 cycle) correlation, rotated to the burst. cvbs_row_chroma(). Board: Pu <sat>, off by default;
+  YUV -> RGB565 per cell in on_row. Not yet verified on host frames (capture gaps stop field lock);
+  capture copy now memcpy for stride 1.
