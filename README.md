@@ -1,5 +1,8 @@
 # C5VRX-LCD port (ESP-SensairShuttle)
 
+<img width="4080" height="3072" alt="c5vrx_lcd" src="https://github.com/user-attachments/assets/82f83480-6dd8-418b-a8fa-fa8ddb0c99a1" />
+
+
 
 **This branch is a derivative, not an official C5VRX release.** It ports
 [C5VRX](https://github.com/Twotoz/C5VRX) by Twotoz and the C5VRX contributors
