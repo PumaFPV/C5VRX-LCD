@@ -478,3 +478,5 @@ pads, heap at boot without PSRAM.
   at the chip pin). Run 77: the bars fell to 0 with a good picture (the level needs >= 50
   unclipped probes a second); now a mostly clipped second shows all bars ("MAX"), any other
   invalid second holds the last reading for 3 s.
+- Runs 79/80 (luma 4-sample box, Px A/B): user "new seems less noisy". Box: row ~11.8k cycles,
+  rows skipped ~13/s; linear: ~10.3k, ~6/s; sync 99.7-99.9 % both. Box stays the default.
