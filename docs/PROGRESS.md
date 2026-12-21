@@ -391,3 +391,4 @@ pads, heap at boot without PSRAM.
   demod ring now holds 3.3 ms). firmware/shuttle_prev holds the run-54 build.
 - 100 MHz LCD: not available (GPSPI clock from PLL 160 MHz: 80 MHz is the top step).
 - Run 55: user "crystal clear". 30 fps, sync 99.9-100 %, 0 lost lines, 0 dropped LCD rows, no new re-phases (no loopback laps). Loopback lag still 5-7 of 9 nodes typical: headroom is small, watch it.
+- Colour feasibility (research/colour/ntsc_colour.py, host): capture 19 burst 2.6 codes peak (whole would be ~6.5: the demod attenuates 3.58 MHz ~8 dB), off-frequency 0.46. With a per-line burst reference the old capture decodes to consistent green/brown + blue areas. Needs a fresh long capture of a colourful scene.
