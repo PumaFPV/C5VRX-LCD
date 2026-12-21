@@ -17,7 +17,7 @@ and is not used by this port.
 Port documentation: [LCD_PORT](docs/LCD_PORT.md) (how it works: pipeline,
 decoder, colour, LCD stage, CPU budget, debug tools),
 [PORT_NOTES](docs/PORT_NOTES.md) (upstream recon, pad audit, design decisions),
-[PROGRESS](docs/PROGRESS.md) (run-by-run log).
+[PROGRESS](docs/PROGRESS.md) (run-by-run log), [TASKS](docs/TASKS.md) (to do).
 
 ### What it does
 
