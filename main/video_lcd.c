@@ -736,14 +736,28 @@ static void stats_service(void)
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
     /* OSD: channel, lock, sync %, input level in dBm + the RSSI bars */
     const rx_level_t lv = receiver_level();
-    char dbm[12] = "--";
-    unsigned bars = 0;
+    /* The level is valid only with >= 50 unclipped probes in its second
+     * (rx_level.h). Run 77: the bars fell to 0 with a good picture. Mostly
+     * clipped probes = a strong carrier: all bars, "MAX". Otherwise invalid:
+     * hold the last reading for 3 s. */
+    static char dbm[12] = "--";
+    static unsigned bars;
+    static int64_t valid_us;
+    const int64_t now_us = esp_timer_get_time();
     if (s_src == VIDEO_SRC_DEMOD && lv.valid) {
         const int d = lv.input_dbm_x10 / 10;
         snprintf(dbm, sizeof(dbm), "%d", d);
         const int c = d < OSD_DBM_MIN ? OSD_DBM_MIN : d > OSD_DBM_MAX ? OSD_DBM_MAX : d;
         bars = (unsigned)((c - OSD_DBM_MIN) * (int)OSD_BARS + (OSD_DBM_MAX - OSD_DBM_MIN) / 2) / (unsigned)(OSD_DBM_MAX - OSD_DBM_MIN);
         if (!bars && lv.above_noise) bars = 1;
+        valid_us = now_us;
+    } else if (s_src == VIDEO_SRC_DEMOD && lv.clipped_pm >= 500u) {
+        snprintf(dbm, sizeof(dbm), "MAX");
+        bars = OSD_BARS;
+        valid_us = now_us;
+    } else if (now_us - valid_us > 3000000) {
+        snprintf(dbm, sizeof(dbm), "--");
+        bars = 0;
     }
     s_osd_bars = (uint8_t)bars;
     snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %s", ch ? ch->name : "SYN",
