@@ -422,7 +422,7 @@ static bool lcd_push(const lcd_item_t *it)
 /* Convert colour field buffer b to RGB565 and send it (LCD task). */
 /* LCD conversion profile (wall cycles: the video task preempts the
  * conversion, so the minimum is the clean cost and avg - min the preemption) */
-/* Demo mode (Pz, or -DC5VRX_DEMO=1 at boot): cycles 4 looks of the port's
+/* Demo mode (Pz, or -DC5VRX_DEMO=1 at boot): cycles 6 looks of the port's
  * history, s_demo_period_s each, labelled in the OSD. The early looks'
  * glitches are re-enacted in the LCD conversion (tears, roll, doubled lines;
  * block colour, hue flicker per row pair, colour dying lower down) or by the
@@ -434,7 +434,9 @@ static bool lcd_push(const lcd_item_t *it)
 static volatile bool s_demo = C5VRX_DEMO;
 static volatile uint8_t s_demo_stage;      /* 1..4 while on, 0 off */
 static unsigned s_demo_period_s = 5u;
-static const char *const k_demo_label[5] = {"", "1/4 GREY EARLY", "2/4 GREY FIXED", "3/4 COLOUR EARLY", "4/4 COLOUR NOW"};
+#define DEMO_STAGES 6u
+static const char *const k_demo_label[DEMO_STAGES + 1u] = {"", "1/6 GREY TORN", "2/6 GREY STABLE", "3/6 GREY CLEAN",
+                                                           "4/6 COLOUR HUE", "5/6 COLOUR BLOCK", "6/6 COLOUR NOW"};
 static uint32_t demo_rand(void)
 {
     static uint32_t x = 0x2545f491u;
@@ -472,13 +474,16 @@ static void send_field(unsigned b)
             tear_dx = (int)(12u + demo_rng(90)) * (demo_rng(2) ? 1 : -1);
         }
         if (!demo_rng(3)) { dup_a = demo_rng(h); dup_b = dup_a + 20u + demo_rng(60); }
-    } else if (ds == 3u) {
+    } else if (ds == 4u) {
         climit = h * (35u + demo_rng(55)) / 100u;     /* colour holds only this far down */
         if (!demo_rng(6)) { tear_a = demo_rng(h); tear_b = tear_a + 4u + demo_rng(20); tear_dx = (int)(8u + demo_rng(40)); }
     } else {
         roll_left = 0; roll_off = 0;
     }
-    static const int16_t k_rot[7][2] = {{196, -164}, {232, -108}, {252, -44}, {256, 0}, {252, 44}, {232, 108}, {196, 164}};  /* cos, sin x256: -40..40 deg */
+    /* stage 4 hue errors: cos, sin x256 of 40..80 deg around the 60 deg of the
+     * first colour test (red as yellow, blue as purple) */
+    static const int16_t k_rot[7][2] = {{196, 165}, {165, 196}, {128, 222}, {128, 222}, {128, 222}, {88, 241}, {44, 252}};
+    const bool demo_grey = ds >= 1u && ds <= 3u, demo_flat = ds == 4u || ds == 5u;
     const bool cgrab = s_cgrab_state == 1u && s_cgrab;
     if (cgrab) s_cgrab_state = 2u;
     for (unsigned r0 = 0; r0 < h; r0 += BLOCK_ROWS) {
@@ -496,7 +501,7 @@ static void send_field(unsigned b)
             }
             const uint8_t *y = fb_y(b, sr);
             uint16_t *dst = s_block[k] + (r - r0) * W;
-            if (!s_fb_cf[b][sr] || ds == 1u || ds == 2u || (ds == 3u && r >= climit && !osd_row)) {
+            if (!s_fb_cf[b][sr] || demo_grey || (ds == 4u && r >= climit && !osd_row)) {
                 if (!dx) {
                     for (unsigned i = 0; i < W; ++i) dst[i] = s_lut[y[i]];
                 } else {
@@ -511,12 +516,13 @@ static void send_field(unsigned b)
              * and each half cell weighs 3:1 towards its neighbour cell. */
             const uint8_t sl = s_fb_cf[b][sr];
             uint8_t sl2 = sl;
-            if (ds != 3u && sr > 0 && s_fb_cf[b][sr - 1u] == sl && sr + 1u < h && s_fb_cf[b][sr + 1u]) sl2 = s_fb_cf[b][sr + 1u];
-            /* demo stage 3: one hue error per row pair, flickering per field */
-            const int16_t *rot = k_rot[3];
-            if (ds == 3u) {
+            if (!demo_flat && sr > 0 && s_fb_cf[b][sr - 1u] == sl && sr + 1u < h && s_fb_cf[b][sr + 1u]) sl2 = s_fb_cf[b][sr + 1u];
+            /* demo stage 4: a hue error per row pair, flickering per field */
+            static const int16_t k_none[2] = {256, 0};
+            const int16_t *rot = k_none;
+            if (ds == 4u) {
                 static uint8_t last_sl, pick;
-                if (sl != last_sl) { last_sl = sl; pick = (uint8_t)(demo_rng(3) ? 3u : demo_rng(7)); }
+                if (sl != last_sl) { last_sl = sl; pick = (uint8_t)demo_rng(7); }
                 rot = k_rot[pick];
             }
             const int16_t *c = s_fb_c[b] + (size_t)(sl - 1u) * FB_CELLS * 2u;
@@ -538,7 +544,7 @@ static void send_field(unsigned b)
             for (unsigned hc = 0; hc < W / 4u; ++hc) {   /* W 284: the last cell is one half */
                 {
                     const unsigned j = hc >> 1, half = hc & 1u;
-                    const unsigned jn = ds == 3u ? j : half ? (j + 1u < FB_CELLS ? j + 1u : j) : (j ? j - 1u : 0u);   /* demo 3: flat cells */
+                    const unsigned jn = demo_flat ? j : half ? (j + 1u < FB_CELLS ? j + 1u : j) : (j ? j - 1u : 0u);   /* demo 4-5: flat cells */
                     /* clamped to -256..255: 256 + delta + y stays inside 0..767 */
                     int dr = (3 * ddr[j] + ddr[jn]) >> 2, dg = (3 * ddg[j] + ddg[jn]) >> 2, db = (3 * ddb[j] + ddb[jn]) >> 2;
                     dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
@@ -773,12 +779,12 @@ static void demo_service(void)
         was = true; t0 = now;
         filt = s_cfg.filter; every = s_cfg.chroma_every; smooth = s_cfg.chroma_smooth;
     }
-    const uint8_t st = (uint8_t)(1u + (unsigned)((now - t0) / ((int64_t)s_demo_period_s * 1000000)) % 4u);
+    const uint8_t st = (uint8_t)(1u + (unsigned)((now - t0) / ((int64_t)s_demo_period_s * 1000000)) % DEMO_STAGES);
     if (st == s_demo_stage) return;
     s_demo_stage = st;
-    s_cfg.filter = st == 1u ? CVBS_FILTER_LINEAR : filt;
-    s_cfg.chroma_every = st == 3u ? 4u : every;
-    s_cfg.chroma_smooth = st == 3u ? 0u : smooth;
+    s_cfg.filter = st <= 2u ? CVBS_FILTER_LINEAR : filt;
+    s_cfg.chroma_every = st == 4u || st == 5u ? 4u : every;
+    s_cfg.chroma_smooth = st == 4u || st == 5u ? 0u : smooth;
     s_reconfig = true;
     snprintf(s_osd_text, sizeof(s_osd_text), "%s", k_demo_label[st]);
     printf("DEMO stage %u %s\n", st, k_demo_label[st]);
