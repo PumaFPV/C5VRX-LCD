@@ -150,6 +150,16 @@ static const uint8_t k_font[][5] = {
 #define OSD_Y 3u
 #define OSD_ROWS (7u * OSD_SCALE)
 static char s_osd_text[32];
+/* RSSI bar graph right of the text: OSD_BARS bars rising in height, lit up to
+ * s_osd_bars. The level is the receiver's calibrated input at the chip pin
+ * (RX_LEVEL input_dbm), OSD_DBM_MIN..OSD_DBM_MAX over the bars. */
+#define OSD_BARS 8u
+#define OSD_BAR_W 7u
+#define OSD_BAR_GAP 3u
+#define OSD_BARS_X (W - 4u - OSD_BARS * (OSD_BAR_W + OSD_BAR_GAP))
+#define OSD_DBM_MIN (-90)
+#define OSD_DBM_MAX (-40)
+static uint8_t s_osd_bars;
 
 /* Draw the OSD line into one gray row (row index inside the picture). */
 static void osd_row(uint8_t *px, unsigned row)
@@ -157,7 +167,7 @@ static void osd_row(uint8_t *px, unsigned row)
     if (row < OSD_Y || row >= OSD_Y + OSD_ROWS) return;
     const unsigned fy = (row - OSD_Y) / OSD_SCALE;
     unsigned x = OSD_X;
-    for (const char *c = s_osd_text; *c && x + 6u * OSD_SCALE <= W; ++c) {
+    for (const char *c = s_osd_text; *c && x + 6u * OSD_SCALE + 4u <= OSD_BARS_X; ++c) {   /* never into the bars */
         const char *p = strchr(k_chars, *c);
         const unsigned idx = p ? (unsigned)(p - k_chars) : 0u;
         for (unsigned col = 0; col < 6u; ++col) {
@@ -168,6 +178,16 @@ static void osd_row(uint8_t *px, unsigned row)
             }
         }
         x += 6u * OSD_SCALE;
+    }
+    /* bars: bar k is 4 + k * 10 / 7 font rows tall (of 7 * OSD_SCALE = 14), bottom aligned */
+    const unsigned r = row - OSD_Y, rows = 7u * OSD_SCALE;
+    for (unsigned k = 0; k < OSD_BARS; ++k) {
+        const unsigned hgt = 4u + k * (rows - 4u) / (OSD_BARS - 1u);
+        const unsigned x0 = OSD_BARS_X + k * (OSD_BAR_W + OSD_BAR_GAP);
+        if (r + hgt < rows) continue;   /* above this bar */
+        const bool lit = k < s_osd_bars;
+        for (unsigned i = 0; i < OSD_BAR_W; ++i)
+            px[x0 + i] = lit ? 255 : (uint8_t)(px[x0 + i] / 3u);
     }
 }
 
@@ -714,10 +734,21 @@ static void stats_service(void)
                (unsigned long)t->holes_dropped);
     /* OSD: channel, lock, sync %, fps */
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
-    snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %luF %luM", ch ? ch->name : "SYN",
+    /* OSD: channel, lock, sync %, input level in dBm + the RSSI bars */
+    const rx_level_t lv = receiver_level();
+    char dbm[12] = "--";
+    unsigned bars = 0;
+    if (s_src == VIDEO_SRC_DEMOD && lv.valid) {
+        const int d = lv.input_dbm_x10 / 10;
+        snprintf(dbm, sizeof(dbm), "%d", d);
+        const int c = d < OSD_DBM_MIN ? OSD_DBM_MIN : d > OSD_DBM_MAX ? OSD_DBM_MAX : d;
+        bars = (unsigned)((c - OSD_DBM_MIN) * (int)OSD_BARS + (OSD_DBM_MAX - OSD_DBM_MIN) / 2) / (unsigned)(OSD_DBM_MAX - OSD_DBM_MIN);
+        if (!bars && lv.above_noise) bars = 1;
+    }
+    s_osd_bars = (uint8_t)bars;
+    snprintf(s_osd_text, sizeof(s_osd_text), "%s %s %lu%% %s", ch ? ch->name : "SYN",
              lk == CVBS_LOCKED ? (s_st.last.vlocked ? "LOCK" : "HLOCK") : "NOSYNC",
-             (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)s_st.drawn,
-             (unsigned long)(lcd_settings()->spi_hz / 1000000u));
+             (unsigned long)(lines ? s_st.found * 100u / lines : 0u), dbm);
     memset(&s_st, 0, sizeof(s_st));
 }
 
@@ -905,6 +936,8 @@ static void video_task(void *arg)
         stats_service();
     }
 }
+
+bool video_lcd_locked(void) { return s_dec && cvbs_lock_state(s_dec) == CVBS_LOCKED; }
 
 esp_err_t video_lcd_start(video_source_t src)
 {

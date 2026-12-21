@@ -225,6 +225,7 @@ bool receiver_export_noise(uint8_t row, float *cells2, uint16_t *samples, int64_
 /* True during bounded splash-only phase alignment or an explicitly
  * requested F/B calibration. Normal boot never opens RF/DC searches. */
 bool calibration_in_startup(void);
+bool calibration_boot_phase_done(void);   /* the boot sampling-phase check ran or expired */
 /* Calibrated analog filter classes: normal (>= 12 MHz, the default),
  * narrow (>= 10 MHz, low-deviation VTXs), wide (>= 16 MHz, wide VTXs).
  * false when that class was not calibrated. */

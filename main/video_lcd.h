@@ -26,6 +26,7 @@ typedef struct {
 } video_feed_t;
 
 esp_err_t video_lcd_start(video_source_t src);
+bool video_lcd_locked(void);   /* the decoder holds line lock */
 /* Console line after the 'P' prefix (see video_lcd.c for the commands). */
 void video_lcd_command(const char *line);
 /* Called from the console task: prints pending grabs/captures. */

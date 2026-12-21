@@ -36,8 +36,16 @@ void firmware_boot_timing(int64_t *radio_ms, int64_t *ready_ms)
  * first decision (a hold, also without a carrier). The bar fills evenly
  * over SPLASH_MIN_MS; the logo stays longer, up to SPLASH_MAX_MS, only
  * while the gain has not held yet, so live video starts on a found gain. */
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+/* LCD port: the splash ends once the boot sampling-phase check is done and
+ * the decoder holds the picture, after 1 s (board run 73: the gain had not
+ * held after 4 s, so the upstream rule always waited the full 4 s). */
+#define SPLASH_MIN_MS 1000
+#define SPLASH_MAX_MS 3000
+#else
 #define SPLASH_MIN_MS 3000
 #define SPLASH_MAX_MS 4000
+#endif
 
 static void splash_wait_gain(int64_t t0, uint32_t holds, int64_t deadline)
 {
@@ -48,6 +56,12 @@ static void splash_wait_gain(int64_t t0, uint32_t holds, int64_t deadline)
         if (settled_ms < 0 && s_gain.state == DG_HOLD && s_gain.holds != holds) settled_ms = ms;
         menu_splash_progress(ms * 100 / SPLASH_MIN_MS);
         if ((settled_ms >= 0 && ms >= SPLASH_MIN_MS) || ms >= SPLASH_MAX_MS || esp_timer_get_time() >= deadline) break;
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+        if (ms >= SPLASH_MIN_MS && calibration_boot_phase_done() && video_lcd_locked()) {
+            printf("SPLASH picture locked after %d ms\n", ms);
+            return;
+        }
+#endif
     }
     if (settled_ms >= 0) printf("SPLASH gain G%u held after %d ms\n", s_current_gain, settled_ms);
     else printf("SPLASH ended at %d ms before a gain hold\n", SPLASH_MAX_MS);

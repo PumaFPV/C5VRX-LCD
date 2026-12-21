@@ -17,6 +17,8 @@
 static int64_t s_boot_policy_ms, s_manual_ms, s_boot_phase_ms;
 int64_t s_probe_deadline;
 bool s_boot_phase_pending;
+static volatile bool s_boot_phase_done;   /* checked or expired (LCD port: the splash may end) */
+bool calibration_boot_phase_done(void) { return s_boot_phase_done; }
 static int64_t s_boot_phase_until;
 static bool s_last_manual_full;
 static volatile bool s_dump_requested;
@@ -397,6 +399,7 @@ static void boot_phase_check(void)
     s_startup = false;
     s_boot_phase_ms = (esp_timer_get_time() - t0) / 1000;
     printf("BOOT_PHASE ms=%lld budget_ms=600 state=%s\n", s_boot_phase_ms, s_sphase_state);
+    s_boot_phase_done = true;
 }
 
 static void calibration_boot(void)
@@ -436,7 +439,7 @@ static void calibration_task(void *arg)
             if (esp_timer_get_time() - periodic_us < 250000) continue;
         }
         periodic_us = esp_timer_get_time();
-        if (s_boot_phase_pending && periodic_us >= s_boot_phase_until) s_boot_phase_pending = false;
+        if (s_boot_phase_pending && periodic_us >= s_boot_phase_until) { s_boot_phase_pending = false; s_boot_phase_done = true; }
         if (s_boot_phase_pending && menu_splash_active()) boot_phase_check();
         if (s_manual_requested && !s_menu_active) {
             const bool full = s_full_requested;

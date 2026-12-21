@@ -19,3 +19,8 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 # Video timer callback from the interrupt (video_lcd.c tick): run 68 spent 8.8 % of the CPU in the
 # esp_timer task.
 CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y
+
+# Boot time (LCD port): no 8 MB PSRAM test at boot (~0.5 s; trade: a bad PSRAM is not caught at
+# boot, the picture would glitch) and a quieter bootloader.
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
