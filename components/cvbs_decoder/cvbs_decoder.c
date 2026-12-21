@@ -273,9 +273,19 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
      * shifted by r, i.e. maximise -(bi cos r + bq sin r)... find the r with
      * the largest projection of the burst onto e^{j(r*2pi/64)}, then
      * rotate by (32 - r) */
+    /* coarse (every 8th step) then fine (+-4): the projection is a cosine
+     * of the angle error, one maximum */
     int best = 0; int32_t bestp = INT32_MIN;
-    for (unsigned r = 0; r < 64u; r += 1u) {
-        const int32_t pr = (bi >> 4) * k_cos[r] + (bq >> 4) * k_cos[(r + 48u) & 63u];
+    const int32_t bi4 = bi >> 4, bq4 = bq >> 4;
+    for (unsigned r = 0; r < 64u; r += 8u) {
+        const int32_t pr = bi4 * k_cos[r] + bq4 * k_cos[(r + 48u) & 63u];
+        if (pr > bestp) { bestp = pr; best = (int)r; }
+    }
+    const int coarse = best;
+    for (int dr = -4; dr <= 4; ++dr) {
+        if (!dr) continue;
+        const unsigned r = (unsigned)(coarse + dr) & 63u;
+        const int32_t pr = bi4 * k_cos[r] + bq4 * k_cos[(r + 48u) & 63u];
         if (pr > bestp) { bestp = pr; best = (int)r; }
     }
     /* C = sum d e^{-j phi}; chroma = C * e^{j(pi - argB)}: index phi - (pi - argB) */

@@ -35,6 +35,8 @@ esp_err_t lcd_window(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h);
  * this call returns. Returns 0 on error. */
 uint32_t lcd_queue(const void *buf, uint32_t bytes);
 uint32_t lcd_blocks_done(void);
+/* Block the calling task until lcd_blocks_done() reaches ticket. */
+void lcd_wait_done(uint32_t ticket);
 /* Blocking helpers for status screens and tests. */
 esp_err_t lcd_fill(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t rgb565);
 /* Border/test pattern to find the RAM offsets: white frame, R/G/B corners. */

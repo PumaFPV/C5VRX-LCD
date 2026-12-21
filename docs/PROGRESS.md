@@ -402,3 +402,8 @@ pads, heap at boot without PSRAM.
   (~1 cycle) correlation, rotated to the burst. cvbs_row_chroma(). Board: Pu <sat>, off by default;
   YUV -> RGB565 per cell in on_row. Not yet verified on host frames (capture gaps stop field lock);
   capture copy now memcpy for stride 1.
+- Run 57/58: colour rows ~19.4k cycles (gray ~10.4k; a line leaves ~13k): chroma ~9.5k per even
+  row, RGB conversion +4k. Sync held only for the first rows of each field.
+- Colour mode now stores Y + chroma per row in a PSRAM field buffer (double-buffered); the LCD
+  task converts and sends the field during the next (undrawn) field. One field more latency.
+  lcd_wait_done() sleeps on an SPI completion notification. Burst angle search 64 -> 16 steps.

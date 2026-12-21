@@ -42,9 +42,28 @@ static void IRAM_ATTR pre_cb(spi_transaction_t *t)
     gpio_set_level(BOARD_LCD_DC_GPIO, ((uintptr_t)t->user & U_DC) ? 1 : 0);
 }
 
+static TaskHandle_t volatile s_waiter;
+
 static void IRAM_ATTR post_cb(spi_transaction_t *t)
 {
-    if ((uintptr_t)t->user & U_COUNT) ++s_done;
+    if ((uintptr_t)t->user & U_COUNT) {
+        ++s_done;
+        TaskHandle_t w = s_waiter;
+        if (w) {
+            BaseType_t hp = pdFALSE;
+            vTaskNotifyGiveFromISR(w, &hp);
+            if (hp) portYIELD_FROM_ISR();
+        }
+    }
+}
+
+/* Sleep (not spin) until lcd_blocks_done() reaches ticket. One waiter. */
+void lcd_wait_done(uint32_t ticket)
+{
+    if ((int32_t)(s_done - ticket) >= 0) return;
+    s_waiter = xTaskGetCurrentTaskHandle();
+    while ((int32_t)(s_done - ticket) < 0) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+    s_waiter = NULL;
 }
 
 /* Collect finished queued transactions; all = wait for every one. */

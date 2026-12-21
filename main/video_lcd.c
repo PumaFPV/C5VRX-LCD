@@ -236,8 +236,24 @@ static void capture_service(const video_feed_t *f, uint64_t head)
 /* Colour: per channel, index 256 + y + delta (delta -255..255 clamped by
  * the decoder, plus y 0..255) -> the channel's RGB565 bits, byte-swapped. */
 static uint16_t *s_crgb;
+/* Colour field buffers (PSRAM). Board run 58: colour rows cost ~19k cycles
+ * against ~13k a video line leaves, and the decoder fell behind within each
+ * drawn field. In colour mode the decoder only stores Y and chroma here;
+ * the LCD task converts and sends the field during the next, undrawn one. */
+#define FB_CELLS ((W + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL)
+static uint8_t *s_fb_y[2];
+static int16_t *s_fb_c[2];                 /* per row pair: FB_CELLS U/V pairs */
+static uint8_t s_fb_cf[2][H];              /* row has chroma */
+static volatile bool s_fb_busy[2];
+static volatile uint8_t s_fb_fill;
+static volatile bool s_fb_on;
 static void make_colour_lut(void)
 {
+    for (unsigned b = 0; b < 2u; ++b) {
+        if (!s_fb_y[b]) s_fb_y[b] = heap_caps_calloc((size_t)W * H, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_fb_c[b]) s_fb_c[b] = heap_caps_calloc((size_t)(H / 2u) * FB_CELLS * 2u, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_fb_y[b] || !s_fb_c[b]) { printf("COLOUR no PSRAM for the field buffers\n"); return; }
+    }
     if (s_crgb) return;
     s_crgb = heap_caps_malloc(3u * 768u * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!s_crgb) { printf("COLOUR no memory for the RGB tables\n"); return; }
@@ -266,7 +282,7 @@ static void make_lut(void)
  * 24/25). The video task now only queues windows and blocks; this task does
  * the waiting. A full queue or a busy block drops rows, never video lines. */
 typedef struct { uint8_t kind, blk; uint16_t y, h; uint32_t bytes; } lcd_item_t;
-enum { LCD_ITEM_WINDOW, LCD_ITEM_DATA };
+enum { LCD_ITEM_WINDOW, LCD_ITEM_DATA, LCD_ITEM_FIELD };
 static QueueHandle_t s_lcdq;
 static volatile uint32_t s_items_in, s_items_done;
 static volatile bool s_blk_pending[BLOCKS];
@@ -292,13 +308,55 @@ static bool lcd_push(const lcd_item_t *it)
     return true;
 }
 
+/* Convert colour field buffer b to RGB565 and send it (LCD task). */
+static void send_field(unsigned b)
+{
+    const unsigned h = s_h;
+    (void)lcd_window(0, s_y0, W, (uint16_t)h);
+    const uint16_t *tr0 = s_crgb + 256, *tg0 = s_crgb + 768 + 256, *tb0 = s_crgb + 1536 + 256;
+    unsigned k = 0;
+    for (unsigned r0 = 0; r0 < h; r0 += BLOCK_ROWS) {
+        const unsigned n = h - r0 < BLOCK_ROWS ? h - r0 : BLOCK_ROWS;
+        lcd_wait_done(s_ticket[k]);
+        for (unsigned r = r0; r < r0 + n; ++r) {
+            const uint8_t *y = s_fb_y[b] + (size_t)r * W;
+            uint16_t *dst = s_block[k] + (r - r0) * W;
+            if (!s_fb_cf[b][r]) {
+                for (unsigned i = 0; i < W; ++i) dst[i] = s_lut[y[i]];
+                continue;
+            }
+            const int16_t *c = s_fb_c[b] + (size_t)(r / 2u) * FB_CELLS * 2u;
+            for (unsigned j = 0, i = 0; j < FB_CELLS; ++j) {
+                const int u = c[2 * j], v = c[2 * j + 1];
+                /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
+                int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
+                dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
+                dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
+                db = db < -256 ? -256 : db > 255 ? 255 : db;
+                const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
+                const unsigned e = i + CVBS_CHROMA_CELL < W ? i + CVBS_CHROMA_CELL : W;
+                for (; i < e; ++i) {
+                    const unsigned yy = y[i];
+                    dst[i] = (uint16_t)(tr[yy] | tg[yy] | tb[yy]);
+                }
+            }
+        }
+        const uint32_t t = lcd_queue(s_block[k], n * W * 2u);
+        if (t) s_ticket[k] = t;
+        k = (k + 1u) % BLOCKS;
+    }
+    s_fb_busy[b] = false;
+}
+
 static void lcd_task(void *arg)
 {
     (void)arg;
     lcd_item_t it;
     for (;;) {
         if (xQueueReceive(s_lcdq, &it, portMAX_DELAY) != pdTRUE) continue;
-        if (it.kind == LCD_ITEM_WINDOW) {
+        if (it.kind == LCD_ITEM_FIELD) {
+            send_field(it.blk);
+        } else if (it.kind == LCD_ITEM_WINDOW) {
             /* (The 2 s lcd_refresh() of run 42 is gone: it did not cure the
              * black panel, and its 6 ms pause stalled the decoder behind it,
              * run 47: a burst of missed syncs and a relock every ~2 s.) */
@@ -328,11 +386,30 @@ static IRAM_ATTR void flush_block(void)
 
 static volatile bool s_ui_active;
 
+static IRAM_ATTR void fb_row(uint16_t row, const uint8_t *px, uint16_t width)
+{
+    const unsigned b = s_fb_fill;
+    if (s_fb_busy[b] || row >= H) { ++s_st.drops; return; }
+    uint8_t *y = s_fb_y[b] + (size_t)row * W;
+    memcpy(y, px, width);
+    unsigned cells;
+    const int16_t *c = cvbs_row_chroma(s_dec, &cells);
+    const bool osd = s_osd && row >= OSD_Y && row < OSD_Y + OSD_ROWS;
+    if (osd) osd_row(y, row);
+    if (c && !osd) {
+        memcpy(s_fb_c[b] + (size_t)(row / 2u) * FB_CELLS * 2u, c, (cells < FB_CELLS ? cells : FB_CELLS) * 2u * sizeof(int16_t));
+        s_fb_cf[b][row] = 1;
+    } else {
+        s_fb_cf[b][row] = 0;
+    }
+}
+
 static IRAM_ATTR void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
 {
     (void)ctx;
     ++s_st.rows;
     if (s_ui_active || !lcd_ready() || esp_timer_get_time() < s_pause_until) return;
+    if (s_fb_on) { fb_row(row, px, width); return; }
     if (row != s_next_row) {
         flush_block();
         /* The window is opened by the LCD task, in order with the blocks. */
@@ -357,29 +434,7 @@ static IRAM_ATTR void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_
         src = s_row_copy;
     }
     uint16_t *dst = s_block[s_cur] + s_rows_in_block * W;
-    unsigned cells = 0;
-    const int16_t *c = s_cfg.colour && src == px ? cvbs_row_chroma(s_dec, &cells) : NULL;
-    if (c && s_crgb) {
-        /* YUV -> RGB565 per chroma cell: one clamping table per channel,
-         * already shifted and byte-swapped, OR-ed together */
-        const uint16_t *tr0 = s_crgb + 256, *tg0 = s_crgb + 768 + 256, *tb0 = s_crgb + 1536 + 256;
-        for (unsigned j = 0, i = 0; j < cells && i < width; ++j) {
-            const int u = c[2 * j], v = c[2 * j + 1];
-            /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
-            int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
-            dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
-            dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
-            db = db < -256 ? -256 : db > 255 ? 255 : db;
-            const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
-            const unsigned e = i + CVBS_CHROMA_CELL < width ? i + CVBS_CHROMA_CELL : width;
-            for (; i < e; ++i) {
-                const unsigned y = src[i];
-                dst[i] = (uint16_t)(tr[y] | tg[y] | tb[y]);
-            }
-        }
-    } else {
-        for (unsigned i = 0; i < width; ++i) dst[i] = s_lut[src[i]];
-    }
+    for (unsigned i = 0; i < width; ++i) dst[i] = s_lut[src[i]];
     if (s_grab_band >= 0) {
         const unsigned b0 = (unsigned)s_grab_band * s_grab_band_rows;
         if (row >= b0 && row < b0 + s_grab_band_rows) {
@@ -402,8 +457,17 @@ static void on_field(void *ctx, const cvbs_field_info_t *f)
     s_st.missed += f->syncs_missed;
     s_st.lost += f->lines_lost;
     s_st.last = *f;
+    if (f->rows_out && s_fb_on) {
+        const unsigned b = s_fb_fill;
+        if (!s_fb_busy[b]) {
+            s_fb_busy[b] = true;
+            const lcd_item_t it = {.kind = LCD_ITEM_FIELD, .blk = (uint8_t)b};
+            if (lcd_push(&it)) s_fb_fill = (uint8_t)(b ^ 1u);
+            else s_fb_busy[b] = false;
+        }
+    }
     if (f->rows_out) {
-        flush_block();
+        if (!s_fb_on) flush_block();
         ++s_st.drawn;
         s_last_drawn_us = esp_timer_get_time();
         if (s_grab_band >= 0) {
@@ -785,7 +849,8 @@ void video_lcd_command(const char *line)
         if (k < 0) k = 0;
         if (k > 64) k = 64;
         if (k) make_colour_lut();
-        s_cfg.colour = s_crgb ? (uint8_t)k : 0u;
+        s_cfg.colour = s_crgb && s_fb_y[1] && s_fb_c[1] ? (uint8_t)k : 0u;
+        s_fb_on = s_cfg.colour != 0;
         s_reconfig = true;
         printf("COLOUR %d (saturation %d/16, NTSC only; 0 off)\n", k, k);
         break;
