@@ -390,3 +390,4 @@ pads, heap at boot without PSRAM.
   loopback writes 20 MB/s instead of 40. Demod logic and table unchanged. Feed stride 1 (the 64 KiB
   demod ring now holds 3.3 ms). firmware/shuttle_prev holds the run-54 build.
 - 100 MHz LCD: not available (GPSPI clock from PLL 160 MHz: 80 MHz is the top step).
+- Run 55: user "crystal clear". 30 fps, sync 99.9-100 %, 0 lost lines, 0 dropped LCD rows, no new re-phases (no loopback laps). Loopback lag still 5-7 of 9 nodes typical: headroom is small, watch it.
