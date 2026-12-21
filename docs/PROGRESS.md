@@ -424,3 +424,9 @@ pads, heap at boot without PSRAM.
   92-98 %, lost up to 20 lines/s. Py 300 vs 200: no visible or measured difference.
   User: no visible difference. Possible cause: 49 x 120 MHz = 5880 MHz, exactly R7 (not proven;
   an A/B on another channel would show it). The 80 MHz build stays the default; tick stays 200 us.
+- Run 67 A/B, VTX farther away, R7: user saw equal quality. 120 MHz: sync 98.9-100 % (one ~1 s
+  lock loss, cause unknown), lost ~7 lines/s, 28.8 fps, row_cyc ~10.9k, skips ~120/s. 80 MHz: sync
+  98.1-100 %, lost ~6/s, 29.8 fps, row_cyc ~11.4k, skips ~180/s. Both have 10-15 s bursts of
+  400-550 skips/s, so the R7 harmonic is not visible. Loopback lag reaches 8 of 9 nodes in both.
+  PSRAM + flash at 120 MHz is now the sensairshuttle default (-DC5VRX_PSRAM120=0 for 80 MHz).
+- Scan keeps the current channel's name when the found frequency matches (R7 rather than F8).
