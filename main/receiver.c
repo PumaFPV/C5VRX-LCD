@@ -1017,6 +1017,9 @@ static void tick_cb(void *arg)
     if (s_sentinel) xTaskNotifyGive(s_sentinel);
     if (s_observer) xTaskNotifyGive(s_observer);
 }
+static bool s_tick_external;
+void receiver_tick_external(void) { s_tick_external = true; }
+void receiver_tick(void) { tick_cb(NULL); }
 
 /* 64 bytes from the middle of the newest completed descriptor every 200 us:
  * a clipped envelope requests the observer's emergency path at once. */
@@ -1218,7 +1221,7 @@ bool receiver_start(void)
     s_sentinel = xTaskCreateStatic(sentinel_task, "gain_fast", SENTINEL_STACK_BYTES, NULL, 4,
                                   s_receiver_memory->sentinel_stack, &s_receiver_memory->sentinel);
     /* Notifications request a fresh snapshot, not replay of missed samples. */
-    if (s_sentinel && esp_timer_start_periodic(s_gain_timer, RECEIVER_TICK_US) == ESP_OK) return true;
+    if (s_sentinel && (s_tick_external || esp_timer_start_periodic(s_gain_timer, RECEIVER_TICK_US) == ESP_OK)) return true;
     if (s_sentinel) vTaskDelete(s_sentinel);
     vTaskDelete(s_observer);
     s_observer = s_sentinel = NULL;

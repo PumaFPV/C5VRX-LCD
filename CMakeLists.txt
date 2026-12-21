@@ -6,7 +6,7 @@ else()
 endif()
 # Board: xiao (default, upstream) or sensairshuttle (C5VRX-LCD port):
 #   idf.py -B build-shuttle -DC5VRX_BOARD=sensairshuttle build
-# sensairshuttle options: -DC5VRX_PSRAM=0 (PSRAM off variant), -DC5VRX_SYNTH=1
+# sensairshuttle options: -DC5VRX_PSRAM=0 (PSRAM off variant), -DC5VRX_PSRAM120=1, -DC5VRX_SYNTH=1
 # (synthetic video source, no RF). Each board keeps its sdkconfig in its build dir.
 if(NOT DEFINED C5VRX_BOARD)
     set(C5VRX_BOARD xiao)
@@ -17,6 +17,9 @@ if(NOT DEFINED SDKCONFIG_DEFAULTS)
         list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.sensairshuttle")
         if(NOT DEFINED C5VRX_PSRAM OR C5VRX_PSRAM)
             list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.psram.defaults")
+            if(C5VRX_PSRAM120)
+                list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.psram120.defaults")
+            endif()
         endif()
     endif()
 endif()

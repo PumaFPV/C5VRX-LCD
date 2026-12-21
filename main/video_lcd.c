@@ -50,6 +50,11 @@
 #define BLOCK_ROWS 8u   /* esp_lcd costs ~25k cycles per transfer: fewer, larger blocks */
 #define BLOCKS 3u
 #define TICK_US 200
+/* Py <us>: video timer period (bench test; 200 default, not saved). Longer
+ * saves esp_timer CPU but releases radio nodes to the demod later. */
+static esp_timer_handle_t s_tick_timer;
+static uint32_t s_tick_us = TICK_US;
+#define RECEIVER_TICK_EVERY_US 500   /* the gain tasks' period (receiver.c) */
 #define LETTERBOX_H 213u
 #define SYNTH_RING (32u * 1024u)
 #define NO_ROW 0xffffu
@@ -720,7 +725,12 @@ static void tick(void *arg)
     (void)arg;
     /* esp_timer task (high priority): pace the loopback here, independent of
      * how busy the video task is. */
-    if (s_src == VIDEO_SRC_DEMOD) transport_demod_service();
+    if (s_src == VIDEO_SRC_DEMOD) {
+        transport_demod_service();
+        static uint32_t acc;   /* drive the gain tasks every ~500 us */
+        acc += s_tick_us;
+        if (acc >= RECEIVER_TICK_EVERY_US) { acc -= RECEIVER_TICK_EVERY_US; if (acc > RECEIVER_TICK_EVERY_US) acc = 0; receiver_tick(); }
+    }
     if (s_task) xTaskNotifyGive(s_task);
 }
 
@@ -870,9 +880,9 @@ esp_err_t video_lcd_start(video_source_t src)
      * caught up; at most the 3 ms guard). */
     if (xTaskCreate(video_task, "video", 4096, NULL, 5, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
     const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
-    esp_timer_handle_t t;
-    err = esp_timer_create(&ta, &t);
-    if (err == ESP_OK) err = esp_timer_start_periodic(t, TICK_US);
+    err = esp_timer_create(&ta, &s_tick_timer);
+    if (err == ESP_OK) err = esp_timer_start_periodic(s_tick_timer, s_tick_us);
+    if (err == ESP_OK && src == VIDEO_SRC_DEMOD) receiver_tick_external();
     printf("VIDEO start src=%s decoder_bytes=%u\n", src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD",
            (unsigned)cvbs_decoder_size());
     return err;
@@ -942,6 +952,12 @@ void video_lcd_command(const char *line)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
         break;
     }
+    case 'y': { const unsigned us = (unsigned)atoi(line);
+        if (us < 100u || us > 500u) { printf("TICK us=%lu (Py <100..500>)\n", (unsigned long)s_tick_us); break; }
+        s_tick_us = us;
+        if (s_tick_timer) (void)esp_timer_restart(s_tick_timer, us);
+        printf("TICK us=%u (video timer; demod service and gain ticks)\n", us);
+        break; }
     case 'w': while (*line == ' ') ++line;   /* touch: Pw status, Pw <map> set */
         if (*line) touch_set_map((unsigned)atoi(line)); else touch_print();
         break;

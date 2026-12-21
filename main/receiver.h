@@ -147,6 +147,11 @@ extern bool s_gain_map_saved_valid;
 unsigned receiver_export_gain_map(dg_map_blob_t *blob);
 bool receiver_prepare(void); /* reserve stacks/TCBs and timer without starting gain */
 bool receiver_start(void);
+/* C5VRX-LCD port: the video timer drives the gain tasks (one esp_timer
+ * dispatch instead of two). Call receiver_tick_external() before
+ * receiver_start(); then call receiver_tick() every RECEIVER_TICK_US. */
+void receiver_tick_external(void);
+void receiver_tick(void);
 bool receiver_active(void);
 bool receiver_paused(void);
 /* Pause gain control for a calibration/scan that owns the gain itself. */

@@ -1,0 +1,5 @@
+# C5VRX-LCD port bench option (-DC5VRX_PSRAM120=1): PSRAM at 120 MHz.
+# Flash and PSRAM share the MSPI core clock, so flash must run at 120 MHz
+# too (needs the flash chip's high-performance mode).
+CONFIG_SPIRAM_SPEED_120M=y
+CONFIG_ESPTOOLPY_FLASHFREQ_120M=y
