@@ -26,9 +26,36 @@ Design: [LCD_PORT](LCD_PORT.md). Run log: [PROGRESS](PROGRESS.md).
 
 ## Done
 
-- [x] M0 recon, M1 board port, M2 host decoder, M3 demod loopback, M4 LCD bring-up, M5 live video
-- [x] M6 polish: NTSC/PAL auto, OSD + RSSI bars, letterbox, touch, NVS settings
-- [x] NTSC colour with line comb (run 85: clean OSD, 30 fps, sync 99.8 %)
-- [x] Boot to first picture in ~2.8 s
-- [x] Demo mode, 6 stages (built, not yet run on the board)
-- [x] Docs: README port section, LCD_PORT, PORT_NOTES
+### 2026-12-19: recon, board port, decoder, LCD bring-up
+- [x] M0 recon: upstream is C5VRX-5; IQ goes through 8 real pads, upstream pads collide with the LCD, I²C and amp (PORT_NOTES)
+- [x] New IQ pads {7, 8, 9, 11 | 0, 10, 27, 12}; shuttle sensor board removed, amp held off
+- [x] M1 board port: `-DC5VRX_BOARD=sensairshuttle`, board header, 16 MB flash, PSRAM overlay, USB console; XIAO build unchanged
+- [x] M2 host decoder: portable C, sync + flywheel + PAL/NTSC auto, synthetic generator, 12 host tests passing
+- [x] Menu, status and splash drawn on the LCD (no composite chain), no C5VRX logo on the port
+- [x] M4 LCD bring-up: ST7789P3 init, offsets 0,0, orientation (MADCTL 0x60), 4:3 letterbox, synthetic test card on screen
+- [x] M3 demod loopback: unchanged BitScrambler program, memory to BS to memory, fed from the RX ring
+- [x] First live picture; decoder search capped so it no longer starves the radio; gain tick 500 µs
+
+### 2026-12-20: getting a clean, stable picture
+- [x] Loopback at real time (DMA bursts), output position from owner bits (no stale tails)
+- [x] Raw capture tool fixed (its own copy gaps had looked like stream jumps); stream proved continuous
+- [x] Decoder re-phase on source jumps, acquisition restarts near the head
+- [x] LCD sender task, so the decoder never waits on SPI; esp_lcd behind a mutex
+- [x] Task priorities and yields sorted out; first 30 fps
+
+### 2026-12-21: complete picture, colour, polish
+- [x] Run 44: complete picture; LCD at 80 MHz after the DMA priority fix
+- [x] Run 55: "crystal clear" greyscale, 30 fps, sync 99.9–100 %
+- [x] NTSC colour: burst lock, U/V per 4-pixel cell, PSRAM field buffer, colour on by default
+- [x] Touch: swipe for channel/band, hold to scan
+- [x] Video timer from the interrupt, shared field memory, chroma every 2nd row with interpolation
+- [x] PSRAM and flash at 120 MHz; AHB 48 MHz (loopback stops lagging)
+- [x] Boot to first picture in ~2.8 s (was ~6 s)
+- [x] OSD "R7 LOCK 99% -62" plus 8 RSSI bars
+- [x] Console ignores ModemManager `AT` probes; scan keeps the band's channel name
+- [x] 4-sample box luma filter, burst smoothing, chroma coring
+- [x] NTSC line comb: cross-colour gone, OSD text clean (run 85)
+- [x] Demo mode, 6 stages, plus a boot-into-demo build (not yet run on the board)
+
+### 2026-12-22: docs
+- [x] README port section, LCD_PORT design page, PORT_NOTES fixes, this task list
