@@ -245,7 +245,7 @@ static uint16_t *s_crgb;
  * drawn field. In colour mode the decoder only stores Y and chroma here;
  * the LCD task converts and sends the field during the next, undrawn one. */
 #define FB_CELLS ((W + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL)
-_Static_assert(W % CVBS_CHROMA_CELL == 0u && CVBS_CHROMA_CELL == 8u, "send_field converts whole 8-px cells, 4 px a word");
+_Static_assert(W % 4u == 0u && CVBS_CHROMA_CELL == 8u, "send_field converts 4-px half cells, one word of luma each");
 static uint8_t *s_fb_y[2];
 static int16_t *s_fb_c[2];                 /* per row pair: FB_CELLS U/V pairs */
 static uint8_t s_fb_cf[2][H];              /* row's chroma slot + 1 (0: none) */
@@ -439,8 +439,9 @@ static void send_field(unsigned b)
             }
             const uint32_t *y4 = (const uint32_t *)y;
             uint32_t *d2 = (uint32_t *)dst;
-            for (unsigned j = 0; j < FB_CELLS; ++j) {
-                for (unsigned half = 0; half < 2u; ++half) {
+            for (unsigned hc = 0; hc < W / 4u; ++hc) {   /* W 284: the last cell is one half */
+                {
+                    const unsigned j = hc >> 1, half = hc & 1u;
                     const unsigned jn = half ? (j + 1u < FB_CELLS ? j + 1u : j) : (j ? j - 1u : 0u);
                     /* clamped to -256..255: 256 + delta + y stays inside 0..767 */
                     int dr = (3 * ddr[j] + ddr[jn]) >> 2, dg = (3 * ddg[j] + ddg[jn]) >> 2, db = (3 * ddb[j] + ddb[jn]) >> 2;
@@ -448,10 +449,10 @@ static void send_field(unsigned b)
                     dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
                     db = db < -256 ? -256 : db > 255 ? 255 : db;
                     const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
-                    const uint32_t q = y4[2u * j + half];
+                    const uint32_t q = y4[hc];
                     const unsigned a0 = q & 255u, a1 = (q >> 8) & 255u, a2 = (q >> 16) & 255u, a3 = q >> 24;
-                    d2[4u * j + 2u * half] = (uint32_t)(tr[a0] | tg[a0] | tb[a0]) | (uint32_t)(tr[a1] | tg[a1] | tb[a1]) << 16;
-                    d2[4u * j + 2u * half + 1u] = (uint32_t)(tr[a2] | tg[a2] | tb[a2]) | (uint32_t)(tr[a3] | tg[a3] | tb[a3]) << 16;
+                    d2[2u * hc] = (uint32_t)(tr[a0] | tg[a0] | tb[a0]) | (uint32_t)(tr[a1] | tg[a1] | tb[a1]) << 16;
+                    d2[2u * hc + 1u] = (uint32_t)(tr[a2] | tg[a2] | tb[a2]) | (uint32_t)(tr[a3] | tg[a3] | tb[a3]) << 16;
                 }
             }
         }
