@@ -412,3 +412,15 @@ pads, heap at boot without PSRAM.
 - Run 62 A/B: decoder in IRAM vs flash: same (row ~13.4k, chroma ~7.7k after the table/gain changes; was 8.7k). Stalls are data, not code fetch. IRAM kept. Colour conversion now runs below the video task's priority.
 - Run 63: user "clean". Colour on at boot: 22-30 fps, sync 97.7-99.9 %, lost 0-18 lines/s (was ~800), ~250 rows skipped/s, no reboot. User: keep the PSRAM field-buffer design.
 - Run 64 (split field buffer): no reboot. row_cyc ~12.3k (run 63 13.4k), rowcb ~5.1k (6.0k), rows skipped ~26/s (run 63 ~270/s), sync 97.4-100 %, lost 0-9/s, 24-30 fps. Internal heap left 12.3 KB (largest block 6.9 KB) after the allocation: little headroom for later internal allocations.
+
+## 2026-12-21: touch, cleanup, shared timer, PSRAM 120 MHz
+
+- Run 65 (80 MHz build, touch): CST816T found at 0x15, 0 read failures in ~5000 reads. All
+  gestures recognised and acted on: swipe left/right = previous/next channel (R6/R7), swipe
+  down/up = previous/next band (L7/R7), 2 s hold = scan (found video at 5880 MHz, named F8: same
+  frequency as R7). Default map 1 (axes swapped) is right. Touch task 1.4 % CPU.
+- Run 66 (PSRAM + flash 120 MHz, Py 200/300/200): boots and runs. row_cyc ~10.4k (run 64 at
+  80 MHz: 12.3k), chroma ~7.0k (7.6k). But rows skipped ~100/s (run 64 ~26/s), sync dips to
+  92-98 %, lost up to 20 lines/s. Py 300 vs 200: no visible or measured difference.
+  User: no visible difference. Possible cause: 49 x 120 MHz = 5880 MHz, exactly R7 (not proven;
+  an A/B on another channel would show it). The 80 MHz build stays the default; tick stays 200 us.
