@@ -206,6 +206,12 @@ static void lb_apply_priority(void)
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
 int transport_lb_priority_get(void) { return s_lb_prio; }
+/* Bench (console Pk): start a fresh lag histogram. */
+void transport_lb_lag_reset(void)
+{
+    memset(s_lb_lag_hist, 0, sizeof(s_lb_lag_hist));
+    s_lb_lag_max = 0;
+}
 void transport_lb_priority(int on) { s_lb_prio = on ? 2u : 0u; lb_apply_priority(); }   /* LCD init turns it off */
 static bool s_lb_linked;             /* descriptors linked since the last (re)start */
 

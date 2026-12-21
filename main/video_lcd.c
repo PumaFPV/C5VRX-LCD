@@ -37,6 +37,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_private/esp_clk.h"
+#include "hal/clk_tree_ll.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -1001,6 +1002,21 @@ void video_lcd_command(const char *line)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
         break;
     }
+    case 'b': {   /* bench: AHB divider of the 240 MHz root (IDF: 6 = 40 MHz; 5 = 48 MHz, the limit) */
+        extern void transport_lb_lag_reset(void);
+        const unsigned div = (unsigned)atoi(line);
+        if (div == 5u || div == 6u) {
+            static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+            portENTER_CRITICAL(&mux);
+            clk_ll_ahb_set_divider(div);
+            clk_ll_bus_update();
+            portEXIT_CRITICAL(&mux);
+            transport_lb_lag_reset();
+        }
+        printf("AHB div=%lu ahb_mhz=%lu apb_div=%lu (Pb <5|6>, not saved; lag histogram reset)\n",
+               (unsigned long)clk_ll_ahb_get_divider(), 240ul / clk_ll_ahb_get_divider(),
+               (unsigned long)clk_ll_apb_get_divider());
+        break; }
     case 'y': { const unsigned us = (unsigned)atoi(line);
         if (us < 100u || us > 500u) { printf("TICK us=%lu (Py <100..500>)\n", (unsigned long)s_tick_us); break; }
         s_tick_us = us;
