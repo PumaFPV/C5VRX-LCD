@@ -1020,6 +1020,11 @@ static void tick_cb(void *arg)
 static bool s_tick_external;
 void receiver_tick_external(void) { s_tick_external = true; }
 void receiver_tick(void) { tick_cb(NULL); }
+void IRAM_ATTR receiver_tick_from_isr(BaseType_t *woken)
+{
+    if (s_sentinel) vTaskNotifyGiveFromISR(s_sentinel, woken);
+    if (s_observer) vTaskNotifyGiveFromISR(s_observer, woken);
+}
 
 /* 64 bytes from the middle of the newest completed descriptor every 200 us:
  * a clipped envelope requests the observer's emergency path at once. */

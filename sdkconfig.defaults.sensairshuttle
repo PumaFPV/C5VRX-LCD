@@ -1,0 +1,21 @@
+# C5VRX-LCD port: ESP-SensairShuttle v1.0 (ESP32-C5-WROOM-1-N16R8), on top of
+# sdkconfig.defaults. PSRAM comes from sdkconfig.psram.defaults unless the
+# build sets -DC5VRX_PSRAM=0 (the PSRAM-off variant).
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# Console stays on USB Serial/JTAG (UART0 is only on test pads; its pins carry IQ).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# The LCD needs no cache-safe SPI ISR; keep scarce IRAM/SRAM for the receiver.
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+# Per-task CPU for the console report Pc (video_lcd.c): what competes with the decoder.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+# A hung video task reboots with a backtrace (video_lcd.c subscribes it to the
+# task watchdog). The IDLE task is not watched: colour video keeps the CPU busy
+# for seconds at a time (board run 60: two IDLE-starvation reboots), which is
+# normal load here, not a hang.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+
+# Video timer callback from the interrupt (video_lcd.c tick): run 68 spent 8.8 % of the CPU in the
+# esp_timer task.
+CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y

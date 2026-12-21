@@ -720,18 +720,26 @@ static void no_signal_service(void)
     s_next_row = NO_ROW;
 }
 
-static void tick(void *arg)
+/* Dispatched from the timer interrupt (ESP_TIMER_ISR): run 68 spent 8.8 %
+ * of the CPU in the esp_timer task, two context switches per 200 us tick.
+ * Paces the loopback independent of how busy the video task is, also
+ * during flash writes (everything it calls is in IRAM). */
+static IRAM_ATTR void tick(void *arg)
 {
     (void)arg;
-    /* esp_timer task (high priority): pace the loopback here, independent of
-     * how busy the video task is. */
+    BaseType_t woken = pdFALSE;
     if (s_src == VIDEO_SRC_DEMOD) {
         transport_demod_service();
         static uint32_t acc;   /* drive the gain tasks every ~500 us */
         acc += s_tick_us;
-        if (acc >= RECEIVER_TICK_EVERY_US) { acc -= RECEIVER_TICK_EVERY_US; if (acc > RECEIVER_TICK_EVERY_US) acc = 0; receiver_tick(); }
+        if (acc >= RECEIVER_TICK_EVERY_US) {
+            acc -= RECEIVER_TICK_EVERY_US;
+            if (acc > RECEIVER_TICK_EVERY_US) acc = 0;
+            receiver_tick_from_isr(&woken);
+        }
     }
-    if (s_task) xTaskNotifyGive(s_task);
+    if (s_task) vTaskNotifyGiveFromISR(s_task, &woken);
+    if (woken) esp_timer_isr_dispatch_need_yield();
 }
 
 static void video_task(void *arg)
@@ -890,9 +898,9 @@ esp_err_t video_lcd_start(video_source_t src)
     /* Priority 5 (run 27): at 4 the gain sentinel (4) time-sliced it out for
      * whole 1 ms ticks and the demod ring lapped (~4000 lines/s lost). The
      * sentinel now waits for the decoder's blocks (every 200 us tick when
-     * caught up; at most the 3 ms guard). */
+     * caught up; at most the 12 ms guard while it catches up). */
     if (xTaskCreate(video_task, "video", 4096, NULL, 5, &s_task) != pdPASS) return ESP_ERR_NO_MEM;
-    const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_TASK, .name = "video"};
+    const esp_timer_create_args_t ta = {.callback = tick, .dispatch_method = ESP_TIMER_ISR, .name = "video"};
     err = esp_timer_create(&ta, &s_tick_timer);
     if (err == ESP_OK) err = esp_timer_start_periodic(s_tick_timer, s_tick_us);
     if (err == ESP_OK && src == VIDEO_SRC_DEMOD) receiver_tick_external();

@@ -307,7 +307,7 @@ static esp_err_t lb_start(void)
     return ESP_OK;
 }
 
-void transport_demod_service(void)
+IRAM_ATTR void transport_demod_service(void)
 {
     if (!s_lb_running || s_rx_node_count < 3) return;
     const int n = s_rx_node_count;
@@ -1151,14 +1151,14 @@ void transport_print(void)
            (unsigned long)s_control_copy.max_us, (unsigned long)s_control_copy.max_advance);
 }
 
-int ring_node_index(uint32_t addr)
+IRAM_ATTR int ring_node_index(uint32_t addr)
 {
     for (int k = 0; k < s_rx_node_count; ++k)
         if ((uintptr_t)s_rx_nodes[k].dscr == addr) return k;
     return -1;
 }
 
-static uint32_t rx_active_addr(void) { return AHB_DMA.channel[s_rx_dma_ch].in.in_dscr_bf0.val; }
+static IRAM_ATTR uint32_t rx_active_addr(void) { return AHB_DMA.channel[s_rx_dma_ch].in.in_dscr_bf0.val; }
 
 static bool completed_plan(int active, size_t need, control_copy_plan_t *out)
 {

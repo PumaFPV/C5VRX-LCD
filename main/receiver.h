@@ -152,6 +152,8 @@ bool receiver_start(void);
  * receiver_start(); then call receiver_tick() every RECEIVER_TICK_US. */
 void receiver_tick_external(void);
 void receiver_tick(void);
+/* The same from an interrupt (the LCD port's video timer). */
+void receiver_tick_from_isr(BaseType_t *woken);
 bool receiver_active(void);
 bool receiver_paused(void);
 /* Pause gain control for a calibration/scan that owns the gain itself. */
