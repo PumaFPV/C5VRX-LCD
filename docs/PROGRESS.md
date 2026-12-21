@@ -480,3 +480,9 @@ pads, heap at boot without PSRAM.
   invalid second holds the last reading for 3 s.
 - Runs 79/80 (luma 4-sample box, Px A/B): user "new seems less noisy". Box: row ~11.8k cycles,
   rows skipped ~13/s; linear: ~10.3k, ~6/s; sync 99.7-99.9 % both. Box stays the default.
+- Run 81 A/B (burst smoothing, weak signal ~-79 dBm): user "maybe new holds colour better, hard
+  to say". Chroma cost unchanged (~6.7k cycles a chroma row). Not a clean A/B: in the new run a
+  status dump, an IQ snapshot, gain MAX and a manual full RF optimisation ('B') arrived on the
+  console mid-test (not from serial_log) and the video stopped for the calibration. Since run 79
+  the gain mode was RSSI (EXP active=0x1, saved); MAX is this boot only, the next boot is LEVEL.
+  Burst smoothing kept (host-measured benefit, no cost).
