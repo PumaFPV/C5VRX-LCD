@@ -245,7 +245,18 @@ static uint16_t *s_crgb;
 #define FB_CELLS ((W + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL)
 static uint8_t *s_fb_y[2];
 static int16_t *s_fb_c[2];                 /* per row pair: FB_CELLS U/V pairs */
-static uint8_t s_fb_cf[2][H];              /* row has chroma */
+static uint8_t s_fb_cf[2][H];              /* row's chroma slot + 1 (0: none) */
+/* The top s_fb_n rows of each field buffer live in internal RAM: a row
+ * written to PSRAM costs ~6k cycles (cache line fills and write-backs over
+ * the PSRAM bus, run 62), against a few hundred internally. Sized at
+ * allocation from what internal RAM is free. */
+static uint8_t *s_fb_yi[2];
+static unsigned s_fb_n;
+#define FB_INTERNAL_RESERVE 12288u         /* internal RAM left for the rest of the firmware */
+static inline uint8_t *fb_y(unsigned b, unsigned r)
+{
+    return r < s_fb_n ? s_fb_yi[b] + (size_t)r * W : s_fb_y[b] + (size_t)r * W;
+}
 static volatile bool s_fb_busy[2];
 static volatile uint8_t s_fb_fill;
 static volatile bool s_fb_on;
@@ -256,6 +267,7 @@ static void make_colour_lut(void)
         if (!s_fb_c[b]) s_fb_c[b] = heap_caps_calloc((size_t)(H / 2u) * FB_CELLS * 2u, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_fb_y[b] || !s_fb_c[b]) { printf("COLOUR no PSRAM for the field buffers\n"); return; }
     }
+
     if (s_crgb) return;
     s_crgb = heap_caps_malloc(3u * 768u * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!s_crgb) { printf("COLOUR no memory for the RGB tables\n"); return; }
@@ -305,6 +317,32 @@ static void colour_load(void)
     colour_set(k, every);
     printf("COLOUR boot %u (saturation %u/16, chroma every %u rows%s)\n", s_cfg.colour, s_cfg.colour,
            s_cfg.chroma_every, k && !s_cfg.colour ? "; no PSRAM: gray" : "");
+}
+
+/* After boot (the receiver allocates its tasks after the video starts):
+ * take what internal RAM is left for the top rows of the field buffers.
+ * Takes effect at a field boundary (on_field), dropping that one field. */
+static volatile unsigned s_fb_n_next;
+static void fb_internal_alloc(void)
+{
+    static bool tried;
+    if (tried || !s_fb_on) return;
+    tried = true;
+    const size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t lg = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t n = fr > FB_INTERNAL_RESERVE ? (fr - FB_INTERNAL_RESERVE) / (2u * W) : 0u;
+    if (n > lg / W) n = lg / W;
+    if (n > H) n = H;
+    if (n >= 8u) {
+        s_fb_yi[0] = heap_caps_malloc(n * W, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_fb_yi[1] = s_fb_yi[0] ? heap_caps_malloc(n * W, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
+        if (!s_fb_yi[1]) { free(s_fb_yi[0]); s_fb_yi[0] = NULL; n = 0; }
+    } else {
+        n = 0;
+    }
+    s_fb_n_next = (unsigned)n;
+    printf("COLOUR field buffer: top %u rows internal (free %u, largest %u), rest PSRAM\n", (unsigned)n,
+           (unsigned)fr, (unsigned)lg);
 }
 
 static void make_lut(void)
@@ -366,13 +404,13 @@ static void send_field(unsigned b)
         const unsigned n = h - r0 < BLOCK_ROWS ? h - r0 : BLOCK_ROWS;
         lcd_wait_done(s_ticket[k]);
         for (unsigned r = r0; r < r0 + n; ++r) {
-            const uint8_t *y = s_fb_y[b] + (size_t)r * W;
+            const uint8_t *y = fb_y(b, r);
             uint16_t *dst = s_block[k] + (r - r0) * W;
             if (!s_fb_cf[b][r]) {
                 for (unsigned i = 0; i < W; ++i) dst[i] = s_lut[y[i]];
                 continue;
             }
-            const int16_t *c = s_fb_c[b] + (size_t)(r / 2u) * FB_CELLS * 2u;
+            const int16_t *c = s_fb_c[b] + (size_t)(s_fb_cf[b][r] - 1u) * FB_CELLS * 2u;
             for (unsigned j = 0, i = 0; j < FB_CELLS; ++j) {
                 const int u = c[2 * j], v = c[2 * j + 1];
                 /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
@@ -438,18 +476,21 @@ static IRAM_ATTR void fb_row(uint16_t row, const uint8_t *px, uint16_t width)
 {
     const unsigned b = s_fb_fill;
     if (s_fb_busy[b] || row >= H) { ++s_st.drops; return; }
-    uint8_t *y = s_fb_y[b] + (size_t)row * W;
+    uint8_t *y = fb_y(b, row);
     memcpy(y, px, width);
     unsigned cells;
     const int16_t *c = cvbs_row_chroma(s_dec, &cells);
     const bool osd = s_osd && row >= OSD_Y && row < OSD_Y + OSD_ROWS;
     if (osd) osd_row(y, row);
     if (c && !osd) {
-        /* slot per row pair: the even row writes it (chroma changes every
-         * 2nd row at most), the odd row only flags it */
-        if (!(row & 1u) || !s_fb_cf[b][row - 1u])
-            memcpy(s_fb_c[b] + (size_t)(row / 2u) * FB_CELLS * 2u, c, (cells < FB_CELLS ? cells : FB_CELLS) * 2u * sizeof(int16_t));
-        s_fb_cf[b][row] = 1;
+        /* copy only when the decoder computed it for this row (every Nth
+         * row), into that row pair's slot; the rows reusing it point there */
+        static uint8_t slot;
+        if (cvbs_row_chroma_row(s_dec) == row || !slot) {
+            slot = (uint8_t)(row / 2u + 1u);
+            memcpy(s_fb_c[b] + (size_t)(slot - 1u) * FB_CELLS * 2u, c, (cells < FB_CELLS ? cells : FB_CELLS) * 2u * sizeof(int16_t));
+        }
+        s_fb_cf[b][row] = slot;
     } else {
         s_fb_cf[b][row] = 0;
     }
@@ -508,7 +549,9 @@ static void on_field(void *ctx, const cvbs_field_info_t *f)
     s_st.missed += f->syncs_missed;
     s_st.lost += f->lines_lost;
     s_st.last = *f;
-    if (f->rows_out && s_fb_on) {
+    if (s_fb_n_next && s_fb_n_next != s_fb_n && !s_fb_busy[0] && !s_fb_busy[1]) {
+        s_fb_n = s_fb_n_next;      /* this field was written with the old split: not sent */
+    } else if (f->rows_out && s_fb_on) {
         const unsigned b = s_fb_fill;
         if (!s_fb_busy[b]) {
             s_fb_busy[b] = true;
@@ -692,6 +735,7 @@ static void video_task(void *arg)
     const bool wdt = esp_task_wdt_add(NULL) == ESP_OK;
     for (;;) {
         if (wdt) (void)esp_task_wdt_reset();
+        if (esp_timer_get_time() > 12000000) fb_internal_alloc();   /* after the receiver's boot allocations */
         /* Never hog the CPU: at priority 4 the receiver's control and gain
          * tasks only run when this task blocks. When it has not blocked for
          * 3 ms (a source or a search faster than the decoder), sleep one tick

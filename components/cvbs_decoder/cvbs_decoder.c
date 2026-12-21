@@ -224,6 +224,8 @@ void cvbs_attach(cvbs_decoder_t *d, const uint8_t *ring, uint32_t ring_samples, 
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d) { return &d->st; }
 
+uint16_t cvbs_row_chroma_row(const cvbs_decoder_t *d) { return d->chroma_row; }
+
 const int16_t *cvbs_row_chroma(const cvbs_decoder_t *d, unsigned *cells)
 {
     if (cells) *cells = (d->cfg.width + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL;

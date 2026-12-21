@@ -140,6 +140,8 @@ const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
  * CVBS_CHROMA_CELL (rounded up). Odd rows reuse the even row's chroma. */
 #define CVBS_CHROMA_CELL 8u
 const int16_t *cvbs_row_chroma(const cvbs_decoder_t *d, unsigned *cells);
+/* The row the current chroma was computed for (the rows after it reuse it). */
+uint16_t cvbs_row_chroma_row(const cvbs_decoder_t *d);
 
 /* Event trace (diagnostics): the last CVBS_EV_N sync events. */
 #define CVBS_EV_N 32
