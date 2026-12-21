@@ -415,6 +415,11 @@ static bool lcd_push(const lcd_item_t *it)
 }
 
 /* Convert colour field buffer b to RGB565 and send it (LCD task). */
+/* LCD conversion profile (wall cycles: the video task preempts the
+ * conversion, so the minimum is the clean cost and avg - min the preemption) */
+static uint32_t s_lcv_min = UINT32_MAX, s_lcv_n, s_lq_min = UINT32_MAX, s_lq_n, s_lw_n;
+static uint64_t s_lcv_sum, s_lq_sum, s_lw_sum;
+
 static void send_field(unsigned b)
 {
     /* Convert below the video task's priority: the conversion is ~20 % of
@@ -430,8 +435,9 @@ static void send_field(unsigned b)
     unsigned k = 0;
     for (unsigned r0 = 0; r0 < h; r0 += BLOCK_ROWS) {
         const unsigned n = h - r0 < BLOCK_ROWS ? h - r0 : BLOCK_ROWS;
-        lcd_wait_done(s_ticket[k]);
+        { const uint32_t w0 = lcd_cycles(); lcd_wait_done(s_ticket[k]); s_lw_sum += lcd_cycles() - w0; ++s_lw_n; }
         for (unsigned r = r0; r < r0 + n; ++r) {
+            const uint32_t rc0 = lcd_cycles();
             const uint8_t *y = fb_y(b, r);
             uint16_t *dst = s_block[k] + (r - r0) * W;
             if (!s_fb_cf[b][r]) {
@@ -476,8 +482,13 @@ static void send_field(unsigned b)
                     d2[2u * hc + 1u] = (uint32_t)(tr[a2] | tg[a2] | tb[a2]) | (uint32_t)(tr[a3] | tg[a3] | tb[a3]) << 16;
                 }
             }
+            const uint32_t rc = lcd_cycles() - rc0;
+            if (rc < s_lcv_min) s_lcv_min = rc;
+            s_lcv_sum += rc; ++s_lcv_n;
         }
+        const uint32_t q0 = lcd_cycles();
         const uint32_t t = lcd_queue(s_block[k], n * W * 2u);
+        { const uint32_t qc = lcd_cycles() - q0; if (qc < s_lq_min) s_lq_min = qc; s_lq_sum += qc; ++s_lq_n; }
         if (t) s_ticket[k] = t;
         k = (k + 1u) % BLOCKS;
     }
@@ -732,6 +743,12 @@ static void stats_service(void)
                (unsigned long)t->rows_skipped, (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
                (unsigned long)t->locking_fail, (unsigned long)(in_rate / 1000u), (unsigned long)t->holes,
                (unsigned long)t->holes_dropped);
+    if (s_stats_on && s_lcv_n)
+        printf("LCDCONV rows=%lu row_min=%lu row_avg=%lu queue_min=%lu queue_avg=%lu blocks=%lu wait_avg=%lu (cycles; colour rows)\n",
+               (unsigned long)s_lcv_n, (unsigned long)s_lcv_min, (unsigned long)(s_lcv_sum / s_lcv_n),
+               (unsigned long)s_lq_min, (unsigned long)(s_lq_n ? s_lq_sum / s_lq_n : 0u), (unsigned long)s_lq_n,
+               (unsigned long)(s_lw_n ? s_lw_sum / s_lw_n : 0u));
+    s_lcv_min = s_lq_min = UINT32_MAX; s_lcv_n = s_lq_n = s_lw_n = 0; s_lcv_sum = s_lq_sum = s_lw_sum = 0;
     /* OSD: channel, lock, sync %, fps */
     const fpv_channel_t *ch = s_src == VIDEO_SRC_SYNTH ? NULL : rf_channel();
     /* OSD: channel, lock, sync %, input level in dBm + the RSSI bars */

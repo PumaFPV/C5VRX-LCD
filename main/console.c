@@ -224,11 +224,46 @@ static void usb_reader_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        /* Modem probes (C5VRX-LCD port, runs 79/81): a desktop's ModemManager
+         * writes AT commands to every new USB serial port a few seconds after
+         * it appears ("AT", "ATI", "AT+GCAP", "AT+CGMI", "AT+CFUN?" ...).
+         * Each letter is a key here (T, I, G, C, M, F ...): the gain mode
+         * moved, IQ snapshots and a filter calibration ran by themselves.
+         * "AT" starts a line that is dropped up to its CR/LF (or 300 ms of
+         * quiet); an 'A' waits 50 ms for a 'T' before it counts as the key.
+         * Bytes >= 0x80 (QCDM/binary probes) are dropped. */
+        static int64_t a_at, skip_at;
+        static bool a_pending, skipping;
+        const int64_t now = esp_timer_get_time();
+        if (skipping && now - skip_at > 300000) skipping = false;
         for (unsigned k = 0; k < 64; ++k) {
             uint8_t c;
             if (usb_serial_jtag_ll_read_rxfifo(&c, 1) == 0) break;
+            if (skipping) {
+                skip_at = now;
+                if (c == '\r' || c == '\n') skipping = false;
+                continue;
+            }
+            if (c >= 0x80u) continue;
+            if (a_pending) {
+                a_pending = false;
+                if (c == 'T' || c == 't') {
+                    skipping = true; skip_at = now;
+                    static uint32_t probes;
+                    printf("CONSOLE ignored a modem probe line (AT..., %lu so far: a desktop ModemManager?)\n", (unsigned long)++probes);
+                    continue;
+                }
+                const uint8_t a = 'A';
+                (void)xQueueSend(s_keys, &a, 0);
+            }
+            if (c == 'A') { a_pending = true; a_at = now; continue; }
             if (c == '`') rf_reboot_to_download();   /* never returns */
             (void)xQueueSend(s_keys, &c, 0);
+        }
+        if (a_pending && now - a_at > 50000) {
+            a_pending = false;
+            const uint8_t a = 'A';
+            (void)xQueueSend(s_keys, &a, 0);
         }
         /* Heartbeat: shows the board is alive whatever the console does. */
         static int64_t beat;
