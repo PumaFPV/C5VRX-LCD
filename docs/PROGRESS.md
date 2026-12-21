@@ -469,3 +469,12 @@ pads, heap at boot without PSRAM.
 - Run 76 (AHB 48 MHz by default, 12 s after boot): 90 s, no reboot. After the switch: loopback
   within 2 nodes 98.9 % of service calls (>= 7: 0.13 %), 3 loopback skips, 6 re-phases,
   sync 99.7 % (min 96.0), lost ~7 lines/s, rows skipped ~4/s, 29.6 fps, 0 LCD drops.
+- Boot (runs 77/78): no PSRAM memory test, bootloader logs warnings only, LCD splash 1-3 s
+  (ends when the boot sampling-phase check is done and the decoder holds line lock). First app
+  log at 0.28 s (was 1.0 s); user: 2.78 s from plugging in to the first image (was ~6 s).
+  BOOT_PHASE 1.0 s. In the logged run 78 the gain sat at G79 for the first ~8 s and the splash
+  ran its full 3 s (no picture to lock on); not reproduced since.
+- OSD: "R7 LOCK 99% -62" plus an 8-bar RSSI graph from the calibrated input level (-90..-40 dBm
+  at the chip pin). Run 77: the bars fell to 0 with a good picture (the level needs >= 50
+  unclipped probes a second); now a mostly clipped second shows all bars ("MAX"), any other
+  invalid second holds the last reading for 3 s.
