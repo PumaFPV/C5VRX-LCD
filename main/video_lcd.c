@@ -264,11 +264,16 @@ static volatile uint8_t s_fb_fill;
 static volatile bool s_fb_on;
 static void make_colour_lut(void)
 {
-    for (unsigned b = 0; b < 2u; ++b) {
-        if (!s_fb_y[b]) s_fb_y[b] = heap_caps_calloc((size_t)W * H, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_fb_c[b]) s_fb_c[b] = heap_caps_calloc((size_t)(H / 2u) * FB_CELLS * 2u, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_fb_y[b] || !s_fb_c[b]) { printf("COLOUR no PSRAM for the field buffers\n"); return; }
-    }
+    /* One field memory under both buffer indices (run 70): only one field
+     * parity is drawn, so the LCD task converts and sends a field during the
+     * undrawn one (~7 ms CPU, ~10 ms SPI of 16.7) before the decoder writes
+     * the next. A late conversion shows a few rows of the newer field, never
+     * stale ones. Halving the memory doubles the rows in internal RAM. */
+    if (!s_fb_y[0]) s_fb_y[0] = heap_caps_calloc((size_t)W * H, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_fb_c[0]) s_fb_c[0] = heap_caps_calloc((size_t)(H / 2u) * FB_CELLS * 2u, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_fb_y[0] || !s_fb_c[0]) { printf("COLOUR no PSRAM for the field buffers\n"); return; }
+    s_fb_y[1] = s_fb_y[0];
+    s_fb_c[1] = s_fb_c[0];
 
     if (s_crgb) return;
     s_crgb = heap_caps_malloc(3u * 768u * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -332,13 +337,12 @@ static void fb_internal_alloc(void)
     tried = true;
     const size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const size_t lg = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    size_t n = fr > FB_INTERNAL_RESERVE ? (fr - FB_INTERNAL_RESERVE) / (2u * W) : 0u;
+    size_t n = fr > FB_INTERNAL_RESERVE ? (fr - FB_INTERNAL_RESERVE) / W : 0u;   /* one shared field */
     if (n > lg / W) n = lg / W;
     if (n > H) n = H;
     if (n >= 8u) {
-        s_fb_yi[0] = heap_caps_malloc(n * W, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        s_fb_yi[1] = s_fb_yi[0] ? heap_caps_malloc(n * W, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
-        if (!s_fb_yi[1]) { free(s_fb_yi[0]); s_fb_yi[0] = NULL; n = 0; }
+        s_fb_yi[0] = s_fb_yi[1] = heap_caps_malloc(n * W, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_fb_yi[0]) n = 0;
     } else {
         n = 0;
     }
