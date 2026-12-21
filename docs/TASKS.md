@@ -12,7 +12,7 @@ Design: [LCD_PORT](LCD_PORT.md). Run log: [PROGRESS](PROGRESS.md).
 
 - [ ] Measure latency, camera to screen (e.g. film a stopwatch shown on both)
 - [ ] Re-test the PSRAM-off build (`-DC5VRX_PSRAM=0`): does LCD video still not fit?
-- [ ] Push the `sensairshuttle-lcd` branch
+- [x] Push the `sensairshuttle-lcd` branch to github.com/PumaFPV/C5VRX-LCD (2026-12-22)
 - [ ] Send upstream: ignore modem probes (`AT...`) on the console
 - [ ] Send upstream: scan keeps the current band's channel name (R7, not F8)
 
