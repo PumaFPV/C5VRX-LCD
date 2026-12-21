@@ -126,9 +126,11 @@ void cvbs_reset_lock(cvbs_decoder_t *d);
 
 const cvbs_stats_t *cvbs_stats(const cvbs_decoder_t *d);
 
-/* During the row callback: the row's chroma, U and V interleaved per 4-pixel
- * cell in gray units (Y 0..255 scale), or NULL (colour off, PAL, a row on
- * the slow path, or no burst). *cells = width / 4 (rounded up). */
+/* During the row callback: the row's chroma, U and V interleaved per
+ * CVBS_CHROMA_CELL-pixel cell in gray units (Y 0..255 scale), or NULL
+ * (colour off, PAL, a row on the slow path, or no burst). *cells = width /
+ * CVBS_CHROMA_CELL (rounded up). Odd rows reuse the even row's chroma. */
+#define CVBS_CHROMA_CELL 8u
 const int16_t *cvbs_row_chroma(const cvbs_decoder_t *d, unsigned *cells);
 
 /* Event trace (diagnostics): the last CVBS_EV_N sync events. */

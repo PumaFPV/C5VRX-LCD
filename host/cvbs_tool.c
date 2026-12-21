@@ -37,7 +37,8 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
         const int16_t *c = cvbs_row_chroma(h->dec, &cells);
         uint8_t *o = h->rgb + (size_t)row * h->w * 3u;
         for (unsigned i = 0; i < width; ++i) {
-            const int y = px[i], u = c ? c[2 * (i / 4u)] : 0, v = c ? c[2 * (i / 4u) + 1] : 0;
+            const int y = getenv("CHROMA_ONLY") ? 110 : px[i];
+            const int u = c ? c[2 * (i / CVBS_CHROMA_CELL)] : 0, v = c ? c[2 * (i / CVBS_CHROMA_CELL) + 1] : 0;
             int r = y + (1140 * v) / 1000, g = y - (395 * u + 581 * v) / 1000, b = y + (2032 * u) / 1000;
             o[3 * i] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
             o[3 * i + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
@@ -190,6 +191,12 @@ int main(int argc, char **argv)
            s->fields, s->lines, s->syncs_found, s->syncs_missed, s->lines_lost, s->relocks,
            (unsigned long long)s->lock_at, (unsigned)cvbs_standard(d));
     if (h.stats) fclose(h.stats);
+    if (h.rgb && h.pgm) {   /* last state, also without a complete field (gappy captures) */
+        char name[512];
+        snprintf(name, sizeof(name), "%s_last.ppm", h.pgm);
+        FILE *o = fopen(name, "wb");
+        if (o) { fprintf(o, "P6\n%u %u\n255\n", h.w, h.h); fwrite(h.rgb, 1, (size_t)h.w * h.h * 3u, o); fclose(o); }
+    }
     free(buf); free(mem); free(ringbuf); free(h.img);
     return 0;
 }

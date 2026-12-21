@@ -233,6 +233,24 @@ static void capture_service(const video_feed_t *f, uint64_t head)
 }
 
 /* ---------------- LCD row path ---------------- */
+/* Colour: per channel, index 256 + y + delta (delta -255..255 clamped by
+ * the decoder, plus y 0..255) -> the channel's RGB565 bits, byte-swapped. */
+static uint16_t *s_crgb;
+static void make_colour_lut(void)
+{
+    if (s_crgb) return;
+    s_crgb = heap_caps_malloc(3u * 768u * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_crgb) { printf("COLOUR no memory for the RGB tables\n"); return; }
+    for (int k = 0; k < 768; ++k) {
+        const int v0 = k - 256;                       /* channel value before clamping */
+        const int v = v0 < 0 ? 0 : v0 > 255 ? 255 : v0;
+        const uint16_t r = (uint16_t)((v >> 3) << 11), g = (uint16_t)((v >> 2) << 5), b = (uint16_t)(v >> 3);
+        s_crgb[k] = (uint16_t)((r >> 8) | (r << 8));
+        s_crgb[768 + k] = (uint16_t)((g >> 8) | (g << 8));
+        s_crgb[1536 + k] = (uint16_t)((b >> 8) | (b << 8));
+    }
+}
+
 static void make_lut(void)
 {
     for (unsigned g = 0; g < 256u; ++g) {
@@ -341,19 +359,22 @@ static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
     uint16_t *dst = s_block[s_cur] + s_rows_in_block * W;
     unsigned cells = 0;
     const int16_t *c = s_cfg.colour && src == px ? cvbs_row_chroma(s_dec, &cells) : NULL;
-    if (c) {
-        /* YUV -> RGB565 per 4-pixel chroma cell (the OSD rows stay gray) */
+    if (c && s_crgb) {
+        /* YUV -> RGB565 per chroma cell: one clamping table per channel,
+         * already shifted and byte-swapped, OR-ed together */
+        const uint16_t *tr0 = s_crgb + 256, *tg0 = s_crgb + 768 + 256, *tb0 = s_crgb + 1536 + 256;
         for (unsigned j = 0, i = 0; j < cells && i < width; ++j) {
             const int u = c[2 * j], v = c[2 * j + 1];
-            const int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
-            for (unsigned e = i + 4u < width ? i + 4u : width; i < e; ++i) {
-                const int y = src[i];
-                int r = y + dr, g = y + dg, b = y + db;
-                r = r < 0 ? 0 : r > 255 ? 255 : r;
-                g = g < 0 ? 0 : g > 255 ? 255 : g;
-                b = b < 0 ? 0 : b > 255 ? 255 : b;
-                const uint16_t px565 = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-                dst[i] = (uint16_t)((px565 >> 8) | (px565 << 8));
+            /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
+            int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
+            dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
+            dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
+            db = db < -256 ? -256 : db > 255 ? 255 : db;
+            const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
+            const unsigned e = i + CVBS_CHROMA_CELL < width ? i + CVBS_CHROMA_CELL : width;
+            for (; i < e; ++i) {
+                const unsigned y = src[i];
+                dst[i] = (uint16_t)(tr[y] | tg[y] | tb[y]);
             }
         }
     } else {
@@ -756,7 +777,8 @@ void video_lcd_command(const char *line)
         int k = atoi(line);
         if (k < 0) k = 0;
         if (k > 64) k = 64;
-        s_cfg.colour = (uint8_t)k;
+        if (k) make_colour_lut();
+        s_cfg.colour = s_crgb ? (uint8_t)k : 0u;
         s_reconfig = true;
         printf("COLOUR %d (saturation %d/16, NTSC only; 0 off)\n", k, k);
         break;

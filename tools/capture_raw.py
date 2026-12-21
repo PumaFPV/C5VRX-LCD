@@ -9,6 +9,7 @@ Part of a derivative of C5VRX by Twotoz and the C5VRX contributors. GPL-3.0-only
 One byte per sample. Where the firmware's copy fell behind the ring, the file
 continues after a gap; the offsets are printed and written to out.u8.json.
 """
+import sys
 import argparse
 import json
 
@@ -32,8 +33,16 @@ def main():
         elif line.startswith("RAW_GAP"):
             meta["gaps"].append(int(line.split("=")[1]))
         elif line.startswith("RAW_DATA"):
-            _, off, n, hexdata = line.split()
-            chunk = bytes.fromhex(hexdata)
+            parts = line.split()
+            try:
+                _, off, n, hexdata = parts[:4]
+                chunk = bytes.fromhex(hexdata)
+                int(off)
+            except ValueError:
+                # a status line written into the middle of a data line (capture
+                # colour2): keep going, that chunk stays zero
+                print(f"  skipped a garbled data line ({len(line)} chars)", file=sys.stderr)
+                continue
             off = int(off)
             if len(data) < off:
                 data.extend(b"\0" * (off - len(data)))
