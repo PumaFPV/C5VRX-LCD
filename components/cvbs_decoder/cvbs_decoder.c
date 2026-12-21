@@ -377,7 +377,7 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
     if (sm & 1u) {
         const bool prev = d->cpv_ok && row > d->cpv_row && row - d->cpv_row <= 8u;
         for (unsigned j = 0; j < 2u * cells; ++j) {
-            const int32_t f = prev ? ((int32_t)out[j] + d->cpv[j]) / 2 : out[j];
+            const int32_t f = prev ? ((int32_t)out[j] + d->cpv[j]) >> 1 : out[j];
             d->cpv[j] = (int16_t)f;
             out[j] = (int16_t)f;
         }
@@ -389,9 +389,9 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
             const int32_t u = out[2 * j], v = out[2 * j + 1];
             const int32_t m = (u < 0 ? -u : u) + (v < 0 ? -v : v);
             if (m >= 2 * CVBS_CHROMA_CORE) continue;
-            const int32_t g = m <= CVBS_CHROMA_CORE ? 0 : (m - CVBS_CHROMA_CORE) * 256 / CVBS_CHROMA_CORE;
-            out[2 * j] = (int16_t)(u * g / 256);
-            out[2 * j + 1] = (int16_t)(v * g / 256);
+            const int32_t g = m <= CVBS_CHROMA_CORE ? 0 : (m - CVBS_CHROMA_CORE) * (256 / CVBS_CHROMA_CORE);
+            out[2 * j] = (int16_t)((u * g) >> 8);
+            out[2 * j + 1] = (int16_t)((v * g) >> 8);
         }
     }
 }

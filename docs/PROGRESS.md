@@ -486,3 +486,10 @@ pads, heap at boot without PSRAM.
   console mid-test (not from serial_log) and the video stopped for the calibration. Since run 79
   the gain mode was RSSI (EXP active=0x1, saved); MAX is this boot only, the next boot is LEVEL.
   Burst smoothing kept (host-measured benefit, no cost).
+- Run 82: LCDCONV profile: the YUV -> RGB565 conversion costs 8.3k cycles a colour row clean
+  (~19 % CPU at 30 fps), 14k average with the video task's preemption; SPI queue 1.6k a block.
+  No modem probes that run (console now drops "AT..." lines: ModemManager sent T/I/G/C/M/F keys
+  in runs 79/81). User: some purple / yellow-green colour noise.
+- Run 83 (Pq A/B: vertical chroma average + coring): stable, 30 fps, sync 96-100 %. Cost ~1.7k
+  cycles a chroma row (shifts instead of divisions since). Host, noise 2: colour noise 26 -> 17,
+  speckle on grey 18.7 -> 6.3.
