@@ -107,6 +107,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--crop")) { cfg.hcrop_permille = (uint16_t)atoi(v); ++i; }
         else if (!strcmp(a, "--acq-budget")) { cfg.acq_budget = (uint32_t)atoi(v); ++i; }
         else if (!strcmp(a, "--colour")) { cfg.colour = (uint8_t)atoi(v); ++i; }
+        else if (!strcmp(a, "--chroma-smooth")) { cfg.chroma_smooth = (uint8_t)atoi(v); ++i; }
+        else if (!strcmp(a, "--chroma-every")) { cfg.chroma_every = (uint8_t)atoi(v); ++i; }
         else if (!strcmp(a, "--field-mask")) { cfg.field_mask = (uint8_t)atoi(v); ++i; }
         else if (!strcmp(a, "--filter")) {
             cfg.filter = !strcmp(v, "nearest") ? CVBS_FILTER_NEAREST : !strcmp(v, "box") ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR; ++i;

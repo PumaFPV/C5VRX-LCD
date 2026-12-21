@@ -984,7 +984,7 @@ esp_err_t video_lcd_start(video_source_t src)
         printf("VIDEO start FAILED decoder_bytes=%u > %u\n", (unsigned)cvbs_decoder_size(), (unsigned)sizeof(s_dec_mem));
         return ESP_ERR_NO_MEM;
     }
-    s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_BOX,
+    s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_BOX, .chroma_smooth = 3u,
                             .hcrop_permille = 0, .field_mask = 1, .frame_div = 1, .acq_budget = 1024,
                             .cycles = lcd_cycles,
                             .lap_samples = src == VIDEO_SRC_DEMOD ? RAW_RING_BYTES / 2u : 0u};
@@ -1093,6 +1093,11 @@ void video_lcd_command(const char *line)
         const unsigned div = (unsigned)atoi(line);
         if (div == 5u || div == 6u) ahb_set(div);
         else printf("AHB div=%lu ahb_mhz=%lu (Pb <5|6>)\n", (unsigned long)clk_ll_ahb_get_divider(), 240ul / clk_ll_ahb_get_divider());
+        break; }
+    case 'q': {   /* colour noise: Pq <0..3> (bit 0 vertical average, bit 1 coring), this boot */
+        const int q = *line ? atoi(line) : -1;
+        if (q >= 0 && q <= 3) { s_cfg.chroma_smooth = (uint8_t)q; s_reconfig = true; }
+        printf("CHROMA_SMOOTH %u (bit 0 vertical average, bit 1 coring; Pq <0..3>, not saved)\n", s_cfg.chroma_smooth);
         break; }
     case 'x':   /* luma filter: BOX (4-sample mean, default) <-> LINEAR (2 samples), this boot */
         s_cfg.filter = s_cfg.filter == CVBS_FILTER_BOX ? CVBS_FILTER_LINEAR : CVBS_FILTER_BOX;

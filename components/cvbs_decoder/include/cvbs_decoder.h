@@ -55,6 +55,10 @@ typedef struct {
      * row then also gets chroma (cvbs_row_chroma), one U/V pair per 4 pixels. */
     uint8_t colour;
     uint8_t chroma_every;    /* colour: compute chroma on every Nth row, reuse in between (0/1 = every row) */
+    /* colour noise: bit 0 averages each cell with the previous chroma row of
+     * the field (f = (new + f) / 2), bit 1 cores weak colour (|U|+|V| under
+     * CVBS_CHROMA_CORE to grey, a ramp up to twice that). 0 = off. */
+    uint8_t chroma_smooth;
     /* Skip drawing a line (keep its rows' old content) while the decoder is
      * more than this many samples behind the producer (0 = never): a slow
      * row path then costs rows, not sync. */

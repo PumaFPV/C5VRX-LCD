@@ -118,6 +118,10 @@ struct cvbs_decoder {
     int32_t bf_i, bf_q;
     uint16_t bf_row;
     bool bf_ok;
+    /* chroma_smooth: the previous chroma row's cells, filtered, before coring */
+    int16_t cpv[2 * ((CVBS_MAX_WIDTH + CVBS_CHROMA_CELL - 1) / CVBS_CHROMA_CELL)];
+    uint16_t cpv_row;
+    bool cpv_ok;
     uint8_t kq_colour;
     int32_t kq_gain, kq;
     uint64_t head_now;           /* gray for the sum of two samples (fast emit path) */
@@ -265,6 +269,9 @@ static void cs_init(void)
         k_cs[i].ns = (int16_t)-k_cos[(i + 48u) & 63u];
     }
 }
+#ifndef CVBS_CHROMA_CORE
+#define CVBS_CHROMA_CORE 10           /* coring threshold, |U| + |V| (U, V in +-255) */
+#endif
 #define BURST_A 112u                  /* 5.6 us after the sync edge */
 #define BURST_N 32u                   /* 1.6 us, ~5.7 cycles */
 #define CELL_N 6u                     /* ~1.1 cycles per chroma cell */
@@ -361,6 +368,32 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
         out[2 * j + 1] = (int16_t)V;
     }
     d->chroma_ok = true;
+    /* Colour noise (run 82: purple / yellow-green speckle; a cell is 6
+     * samples, ~1.1 subcarrier cycles). Vertical: average with the previous
+     * chroma row of this field (rows 2 apart; a new field or a gap of > 8
+     * rows starts over), 1/3 of the noise power for some vertical colour
+     * smear. Coring: weak colour, mostly noise on grey, goes to grey. */
+    const uint8_t sm = d->cfg.chroma_smooth;
+    if (sm & 1u) {
+        const bool prev = d->cpv_ok && row > d->cpv_row && row - d->cpv_row <= 8u;
+        for (unsigned j = 0; j < 2u * cells; ++j) {
+            const int32_t f = prev ? ((int32_t)out[j] + d->cpv[j]) / 2 : out[j];
+            d->cpv[j] = (int16_t)f;
+            out[j] = (int16_t)f;
+        }
+        d->cpv_ok = true;
+        d->cpv_row = row;
+    }
+    if (sm & 2u) {
+        for (unsigned j = 0; j < cells; ++j) {
+            const int32_t u = out[2 * j], v = out[2 * j + 1];
+            const int32_t m = (u < 0 ? -u : u) + (v < 0 ? -v : v);
+            if (m >= 2 * CVBS_CHROMA_CORE) continue;
+            const int32_t g = m <= CVBS_CHROMA_CORE ? 0 : (m - CVBS_CHROMA_CORE) * 256 / CVBS_CHROMA_CORE;
+            out[2 * j] = (int16_t)(u * g / 256);
+            out[2 * j + 1] = (int16_t)(v * g / 256);
+        }
+    }
 }
 
 static void ev_add(cvbs_decoder_t *d, uint8_t kind, int32_t val)
