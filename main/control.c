@@ -266,6 +266,16 @@ static void scan(void)
             best_offset = off;
         }
     }
+    /* Same frequency under several names (R7 = F8 = 5880 MHz): keep the
+     * current channel, else a channel of the current band. */
+    if (best_video >= 0 && best != original) {
+        const uint16_t mhz = rf_channel_freq(best);
+        const size_t band = original / 8u;
+        if (rf_channel_freq(original) == mhz) best = original;
+        else
+            for (size_t k = 0; k < 8u; ++k)
+                if (rf_channel_freq(band * 8u + k) == mhz) { best = band * 8u + k; break; }
+    }
     /* Confirm the winner: still video, still centred. */
     if (best_video >= 0) {
         (void)rf_set_channel(best);
