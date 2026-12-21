@@ -150,35 +150,18 @@ static int s_lb_next, s_lb_tail = -1, s_lb_out_idx;
 static uint64_t s_lb_out_total;   /* demod bytes written, monotonic across restarts */
 static portMUX_TYPE s_lb_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_lb_starts, s_lb_skips, s_lb_restarts, s_lb_released;
-/* Feed mode (Pq): 1 = restart only when the DMA has stopped on the previous
- * tail (its descriptor written back and current), 0 = the first version:
- * restart whenever the descriptor FSM reads idle. The FSM is also idle while
- * the data of the current descriptor still moves; a restart then re-reads
- * that descriptor (suspected: the demod stream repeated ~140 samples every
- * ~0.6 ms, board capture 10). */
-static volatile uint8_t s_lb_mode = 2;
-static volatile bool s_lb_report_holes;   /* Ph: short output nodes as decoder holes (off: unproven) */
-static uint64_t s_lb_in_bytes;            /* input bytes linked to the BitScrambler */
-static uint32_t s_lb_adv_hist[4];         /* output nodes per service call: <8, 8-11, 12-14, 15 */
-static uint32_t s_lb_owner_nodes;         /* output nodes seen complete by their owner bit */
-static int64_t s_lb_last_us;
-static uint32_t s_lb_max_gap_us;          /* longest time between two service calls */
 /* TX lag behind RX in input nodes (run 15: the stream phase walks in steps of
  * one input-ring lap, +-139 samples per line: is the BitScrambler reading
  * nodes RX has already overwritten?). Index = (active - tx) mod n. */
 static uint32_t s_lb_lag_hist[MAX_RING_DESCRIPTORS + 1];
 static uint32_t s_lb_lag_max;
-void transport_lb_holes(int on) { s_lb_report_holes = on != 0; }
-/* GDMA burst for the two loopback channels (Pb): 0 single, 1 incr4, 2 incr8,
- * 3 incr16 (+ descriptor bursts when > 0). The IDF loopback driver leaves
- * them single; board run 13 measured the BitScrambler at 45% of real time
- * (out_bytes / in_bytes), so it lapped the RX ring (+139-sample jumps). The
- * receiver's own PARLIO channels use 32-byte bursts. */
-static volatile uint8_t s_lb_burst = 2;
+/* GDMA burst for the two loopback channels: incr8 plus descriptor bursts.
+ * The IDF loopback driver leaves them single; single bursts ran the
+ * BitScrambler at 45 % of real time (board run 13). */
 static void lb_apply_priority(void);
 static void lb_apply_burst(void)
 {
-    const uint8_t b = s_lb_burst;
+    const uint8_t b = 2u;   /* incr8 */
     lb_apply_priority();
     if (s_lb_tx_ch >= 0) {
         AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.outdscr_burst_en_chn = b ? 1u : 0u;
@@ -210,14 +193,6 @@ static void lb_apply_priority(void)
      * showed a black panel while the decoder reported good frames (the SPI
      * sends zeros when its DMA is starved). TX channels all stay equal at 0;
      * only the RX side is ordered: radio 9 > loopback 5 > rest 0. */
-    if (s_lb_prio == 3u) {
-        /* Mode 3: radio 9, everything else (loopback and LCD) 5. Run 37 was
-         * black in this mode, but that was the decoder stall fixed later. */
-        for (int k = 0; k < nch; ++k) {
-            AHB_DMA.channel[k].in.in_pri.rx_pri_chn = 5u;
-            AHB_DMA.channel[k].out.out_pri.tx_pri_chn = 5u;
-        }
-    }
     if (s_lb_prio == 2u) {
         /* Run 43: Pa 1 (radio RX 9, loopback RX 5, every TX 0) blacked the
          * panel: one arbiter for both directions, the LCD's SPI TX starved.
@@ -231,14 +206,8 @@ static void lb_apply_priority(void)
     if (s_rx_dma_ch >= 0 && s_rx_dma_ch != s_lb_rx_ch) AHB_DMA.channel[s_rx_dma_ch].in.in_pri.rx_pri_chn = 9u;
 }
 int transport_lb_priority_get(void) { return s_lb_prio; }
-void transport_lb_priority(int on) { s_lb_prio = (uint8_t)(on < 0 ? 0 : on > 3 ? 3 : on); lb_apply_priority(); }
-void transport_lb_burst(int b) { s_lb_burst = (uint8_t)(b < 0 ? 0 : b > 3 ? 3 : b); lb_apply_burst(); }
-static uint32_t s_lb_partial, s_lb_eofs, s_lb_stall_restarts;
-static uint32_t s_lb_partial_hist[5];      /* short node lengths: 0, <512, <1024, <1536, <2048 */
-static uint16_t s_lb_partial_last[8];
-static int s_lb_prev_out_idx = -1;   /* output node index one service tick ago */
+void transport_lb_priority(int on) { s_lb_prio = on ? 2u : 0u; lb_apply_priority(); }   /* LCD init turns it off */
 static bool s_lb_linked;             /* descriptors linked since the last (re)start */
-void transport_lb_mode(int mode) { s_lb_mode = (uint8_t)mode; }
 
 static uint64_t lb_head(void)
 {
@@ -332,7 +301,6 @@ static esp_err_t lb_start(void)
     if (active < 0) return ESP_ERR_INVALID_STATE;
     s_lb_next = active;   /* released once RX completes it */
     s_lb_tail = -1;
-    s_lb_prev_out_idx = -1;
     s_lb_linked = false;
     ++s_lb_starts;
     s_lb_running = true;
@@ -342,9 +310,6 @@ static esp_err_t lb_start(void)
 void transport_demod_service(void)
 {
     if (!s_lb_running || s_rx_node_count < 3) return;
-    const int64_t now_us = esp_timer_get_time();
-    if (s_lb_last_us && now_us - s_lb_last_us > (int64_t)s_lb_max_gap_us) s_lb_max_gap_us = (uint32_t)(now_us - s_lb_last_us);
-    s_lb_last_us = now_us;
     const int n = s_rx_node_count;
     const int active = ring_node_index(rx_active_addr());
     if (active < 0) return;
@@ -384,7 +349,6 @@ void transport_demod_service(void)
             d->dw0.owner = 1;
             d->buffer = s_rx_nodes[k].buffer;
             d->next = NULL;
-            s_lb_in_bytes += s_rx_nodes[k].length;
             if (prev >= 0) s_lb_tx[prev].next = d;
             prev = k;
         }
@@ -403,39 +367,15 @@ void transport_demod_service(void)
         (void)old_tail;
         s_lb_linked = true;
     }
-    /* Mode 1: restart only a DMA that has really stopped: no output node
-     * completed during the whole last service tick (200 us; a node takes
-     * ~51 us at real time) and the descriptor FSM idle. Then the old tail's
-     * data is long gone and the restart can only fetch its new next. */
-    const uint32_t cur_out = AHB_DMA.channel[s_lb_rx_ch].in.in_dscr_bf0.val;
-    if (s_lb_mode == 1 && s_lb_tail >= 0 && s_lb_prev_out_idx >= 0 &&
-        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
-        const uint32_t base0 = (uint32_t)&s_lb_rx[0];
-        const int o = cur_out >= base0 && cur_out < base0 + LB_NODES * sizeof(dma_descriptor_t) ?
-                      (int)((cur_out - base0) / sizeof(dma_descriptor_t)) : -1;
-        if (o == s_lb_prev_out_idx && s_lb_linked && s_lb_tx[s_lb_tail].dw0.owner == 1) {
-            /* new descriptors linked, the tail not consumed: stopped before them */
-            s_lb_linked = false;
-            AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
-            ++s_lb_restarts;
-            ++s_lb_stall_restarts;
-        }
-    }
-    /* Mode 2: the DMA latched a NULL next (out_dscr 0) on a descriptor that
+    /* The DMA latched a NULL next (out_dscr 0) on a descriptor that
      * is not the newest tail, and its FSM is idle: it stopped at an old tail
      * before the descriptors linked since. Restart at once. */
-    if (s_lb_mode == 2 && s_lb_tail >= 0 && s_lb_linked &&
+    if (s_lb_tail >= 0 && s_lb_linked &&
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn &&
         AHB_DMA.channel[s_lb_tx_ch].out.out_dscr.val == 0u &&
         AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val != (uint32_t)&s_lb_tx[s_lb_tail]) {
         AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
         s_lb_linked = false;
-        ++s_lb_restarts;
-    }
-    /* Mode 0 (first version): parked at the end of the chain, re-read the
-     * tail's next. */
-    if (s_lb_mode == 0 && s_lb_tail >= 0 && AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn) {
-        AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_restart_chn = 1;
         ++s_lb_restarts;
     }
     /* Output nodes: the DMA clears a node's owner bit when it has written it
@@ -445,42 +385,17 @@ void transport_demod_service(void)
     int idx = s_lb_out_idx;
     while (adv < LB_NODES && s_lb_rx[idx].dw0.owner == 0) {
         dma_descriptor_t *rd = &s_lb_rx[idx];
-        const unsigned len = rd->dw0.length;
-        if (len != LB_NODE) {
-            ++s_lb_partial;
-            ++s_lb_partial_hist[len == 0 ? 0 : len < 512 ? 1 : len < 1024 ? 2 : len < 1536 ? 3 : 4];
-            s_lb_partial_last[s_lb_partial % 8u] = (uint16_t)len;
-            if (s_lb_report_holes) {
-                const uint64_t start = s_lb_out_total + (uint64_t)adv * LB_NODE;
-                const uint64_t at = (start + len + 1u) / 2u, end = (start + LB_NODE) / 2u;
-                if (end > at) {
-                    portENTER_CRITICAL_SAFE(&s_lb_mux);
-                    s_lb_hole_at[s_lb_hole_n % LB_HOLES] = at;
-                    s_lb_hole_len[s_lb_hole_n % LB_HOLES] = (uint32_t)(end - at);
-                    ++s_lb_hole_n;
-                    portEXIT_CRITICAL_SAFE(&s_lb_mux);
-                }
-            }
-        }
-        if (rd->dw0.suc_eof) ++s_lb_eofs;
         rd->dw0.length = 0;
         rd->dw0.suc_eof = 0;
         rd->dw0.owner = 1;
         idx = (idx + 1) % (int)LB_NODES;
         ++adv;
     }
-    ++s_lb_adv_hist[adv < 8 ? 0 : adv < 12 ? 1 : adv < 15 ? 2 : 3];
     if (adv) {
-        s_lb_owner_nodes += adv;
         portENTER_CRITICAL_SAFE(&s_lb_mux);
         s_lb_out_total += (uint64_t)adv * LB_NODE;
         portEXIT_CRITICAL_SAFE(&s_lb_mux);
         s_lb_out_idx = idx;
-    }
-    {
-        const uint32_t base = (uint32_t)&s_lb_rx[0];
-        if (cur_out >= base && cur_out < base + LB_NODES * sizeof(dma_descriptor_t))
-            s_lb_prev_out_idx = (int)((cur_out - base) / sizeof(dma_descriptor_t));
     }
 }
 #endif
@@ -1219,35 +1134,11 @@ void transport_print(void)
            transport_program_name(),
            (unsigned long)transport_switch_wait_ms(), (unsigned long)s_prog_verify_fail);
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
-    printf("DEMOD_LOOPBACK_BURST setting=%u tx_conf0=%08lx rx_conf0=%08lx\n", s_lb_burst,
-           (unsigned long)(s_lb_tx_ch >= 0 ? AHB_DMA.channel[s_lb_tx_ch].out.out_conf0.val : 0u),
-           (unsigned long)(s_lb_rx_ch >= 0 ? AHB_DMA.channel[s_lb_rx_ch].in.in_conf0.val : 0u));
-    printf("DEMOD_LOOPBACK_FEED mode=%u holes=%u partial_nodes=%lu eof_nodes=%lu stall_restarts=%lu\n", s_lb_mode,
-           s_lb_report_holes, (unsigned long)s_lb_partial, (unsigned long)s_lb_eofs, (unsigned long)s_lb_stall_restarts);
-    printf("DEMOD_LOOPBACK_PARTIAL hist_len0/<512/<1024/<1536/<2048=%lu/%lu/%lu/%lu/%lu last=%u,%u,%u,%u,%u,%u,%u,%u\n",
-           (unsigned long)s_lb_partial_hist[0], (unsigned long)s_lb_partial_hist[1], (unsigned long)s_lb_partial_hist[2],
-           (unsigned long)s_lb_partial_hist[3], (unsigned long)s_lb_partial_hist[4],
-           s_lb_partial_last[0], s_lb_partial_last[1], s_lb_partial_last[2], s_lb_partial_last[3],
-           s_lb_partial_last[4], s_lb_partial_last[5], s_lb_partial_last[6], s_lb_partial_last[7]);
     printf("DEMOD_LOOPBACK_LAG n=%d max=%lu hist=", s_rx_node_count, (unsigned long)s_lb_lag_max);
     for (int i = 0; i < s_rx_node_count && i <= MAX_RING_DESCRIPTORS; ++i) printf("%s%lu", i ? "/" : "", (unsigned long)s_lb_lag_hist[i]);
     printf(" (TX node behind RX active node, per service call)\n");
     for (int k = 0; k < s_rx_node_count; ++k) printf("%s%u", k ? "," : "RX_NODES len=", (unsigned)s_rx_nodes[k].length);
     printf("\n");
-    printf("DEMOD_LOOPBACK_RATE in_bytes=%llu out_bytes=%llu owner_nodes=%lu (x2048=%llu) adv_hist=%lu/%lu/%lu/%lu "
-           "max_service_gap_us=%lu\n", (unsigned long long)s_lb_in_bytes, (unsigned long long)s_lb_out_total,
-           (unsigned long)s_lb_owner_nodes, (unsigned long long)s_lb_owner_nodes * LB_NODE,
-           (unsigned long)s_lb_adv_hist[0], (unsigned long)s_lb_adv_hist[1], (unsigned long)s_lb_adv_hist[2],
-           (unsigned long)s_lb_adv_hist[3], (unsigned long)s_lb_max_gap_us);
-    if (s_lb_tx_ch >= 0) {
-        const int t = s_lb_tail;
-        printf("DEMOD_LOOPBACK_DMA park=%u bf0=%08lx dscr=%08lx tail=%d tail_addr=%08lx tail_owner=%u tail_next=%08lx tx0=%08lx\n",
-               (unsigned)AHB_DMA.channel[s_lb_tx_ch].out.out_link.outlink_park_chn,
-               (unsigned long)AHB_DMA.channel[s_lb_tx_ch].out.out_dscr_bf0.val,
-               (unsigned long)AHB_DMA.channel[s_lb_tx_ch].out.out_dscr.val, t,
-               (unsigned long)(t >= 0 ? (uint32_t)&s_lb_tx[t] : 0u), t >= 0 ? (unsigned)s_lb_tx[t].dw0.owner : 9u,
-               (unsigned long)(t >= 0 ? (uint32_t)s_lb_tx[t].next : 0u), (unsigned long)(uint32_t)&s_lb_tx[0]);
-    }
     printf("DEMOD_LOOPBACK running=%u ring=%u starts=%lu released=%lu skips=%lu restarts=%lu out_bytes=%llu tx_ch=%d rx_ch=%d\n",
            s_lb_running, s_demod_ring ? s_lb_bytes : 0u, (unsigned long)s_lb_starts, (unsigned long)s_lb_released,
            (unsigned long)s_lb_skips, (unsigned long)s_lb_restarts, (unsigned long long)s_lb_out_total, s_lb_tx_ch, s_lb_rx_ch);

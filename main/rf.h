@@ -95,6 +95,8 @@ const char *rf_band_name(unsigned band);
 esp_err_t rf_set_channel(size_t index);
 void rf_next_band(void);
 void rf_next_channel(void);
+void rf_prev_band(void);
+void rf_prev_channel(void);
 uint16_t rf_frequency_mhz(void);
 /* Espressif documents C5 channel centres 5180..5885 MHz; R8, E6..E8 sit
  * above that (tuned with phy_set_freq) and are not characterised. */

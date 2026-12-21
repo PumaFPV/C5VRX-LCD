@@ -13,6 +13,7 @@
 #include "driver/gpio.h"
 #include "board_sensairshuttle.h"
 #include "video_lcd.h"
+#include "touch.h"
 
 /* C5VRX-LCD port: board pins that must be safe before anything else runs. */
 static void board_early_init(void)
@@ -143,6 +144,9 @@ void app_main(void)
         return;
     }
     control_start();
+#ifdef C5VRX_BOARD_SENSAIRSHUTTLE
+    touch_start();   /* before the colour buffer takes the free internal RAM (12 s) */
+#endif
     if (splash) splash_wait_gain(splash_t0, splash_holds, ready_deadline);
     menu_splash_end();
     s_boot_stage = "ready";

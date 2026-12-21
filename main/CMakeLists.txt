@@ -8,10 +8,10 @@ set(C5VRX_REQUIRES esp_wifi esp_phy nvs_flash esp_event esp_netif esp_driver_par
              esp_driver_tsens esp_timer esp_mm hal heap esp_hw_support esp_app_format esp_partition
              # C5VRX-LCD port; required unconditionally: board variables are not visible
              # while ESP-IDF expands component requirements.
-             esp_lcd esp_driver_spi cvbs_decoder)
+             esp_lcd esp_driver_spi esp_driver_i2c cvbs_decoder)
 # C5VRX-LCD port (docs/PORT_NOTES.md): ESP-SensairShuttle with its LCD.
 if(C5VRX_BOARD STREQUAL "sensairshuttle")
-    list(APPEND C5VRX_SRCS "lcd_panel.c" "video_lcd.c")
+    list(APPEND C5VRX_SRCS "lcd_panel.c" "video_lcd.c" "touch.c")
 endif()
 idf_component_register(SRCS ${C5VRX_SRCS} INCLUDE_DIRS "." REQUIRES ${C5VRX_REQUIRES})
 if(C5VRX_BOARD STREQUAL "sensairshuttle")

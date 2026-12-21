@@ -573,6 +573,23 @@ void rf_next_channel(void)
     }
 }
 
+void rf_prev_band(void)
+{
+    for (unsigned step = 1; step <= FPV_BANDS; ++step) {
+        size_t next = ((s_index / 8u + FPV_BANDS - step) % FPV_BANDS) * 8u + s_index % 8u;
+        if (rf_set_channel(next) == ESP_OK) return;
+    }
+}
+
+void rf_prev_channel(void)
+{
+    size_t band = s_index / 8u;
+    for (unsigned step = 1; step <= 8u; ++step) {
+        size_t next = band * 8u + (s_index % 8u + 8u - step) % 8u;
+        if (rf_set_channel(next) == ESP_OK) return;
+    }
+}
+
 /* Clamped to +-2.5 MHz (was 1.5): cheap VTXs can be 2 MHz off frequency,
  * and a residual of -0.75 MHz already costs the picture at weak signal
  * (research/situations.py). FPV channels are >= 19 MHz apart, so the AFC

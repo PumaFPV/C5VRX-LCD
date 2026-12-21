@@ -18,8 +18,9 @@
  *   Pc            per-task CPU over 2 s (FreeRTOS run-time stats)
  *   Po <x> <y>    LCD RAM offsets     Pm <hex>  MADCTL     Pi  inversion on/off
  *   Pl            4:3 letterbox on/off    Pd  OSD on/off
- *   Pp <0..3>     fields drawn: 0 both, 1 first, 2 second   Px <n|l|b> filter
- *   Pn <codes>    synthetic source noise
+ *   Pu <k> [N]    colour saturation k/16 (0 off), chroma every N rows; saved
+ *   Pw [map]      touch status, or axis map (bit0 swap, bit1/2 invert); saved
+ *   Pe            last decoder sync events
  */
 #include "video_lcd.h"
 #include "lcd_panel.h"
@@ -32,6 +33,7 @@
 #include "esp_attr.h"
 #include "esp_task_wdt.h"
 #include "nvs.h"
+#include "touch.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_private/esp_clk.h"
@@ -78,7 +80,6 @@ static volatile bool s_apply_req, s_test_req, s_cpu_req;
 /* The console task (priority 2) is printing a grab band or a raw capture:
  * the video task pauses decoding, or the dump gets ~1% of the CPU. */
 static volatile bool s_dumping;
-static volatile bool s_decode_off;   /* Pz: decoder paused (bench: memory-bus load test) */
 static lcd_settings_t s_apply_set;
 static uint8_t s_row_copy[W];
 
@@ -112,10 +113,6 @@ static video_feed_t s_synth_feed = {.ring_samples = SYNTH_RING, .stride = 1, .he
 
 __attribute__((weak)) const video_feed_t *transport_demod_feed(void) { return NULL; }
 __attribute__((weak)) void transport_demod_service(void) {}
-__attribute__((weak)) void transport_lb_mode(int mode) { (void)mode; }
-__attribute__((weak)) void transport_lb_holes(int on) { (void)on; }
-__attribute__((weak)) void transport_lb_burst(int b) { (void)b; }
-__attribute__((weak)) void transport_lb_priority(int on) { (void)on; }
 
 static const video_feed_t *feed(void)
 {
@@ -789,7 +786,7 @@ static void video_task(void *arg)
              * (seen: bottom bar left with stale picture lines). */
             s_next_row = NO_ROW;
         }
-        if (s_dumping || s_decode_off) { vTaskDelay(1); run_since = esp_timer_get_time(); continue; }
+        if (s_dumping) { vTaskDelay(1); run_since = esp_timer_get_time(); continue; }
         ui_service();
         no_signal_service();
         const video_feed_t *f = feed();
@@ -936,11 +933,6 @@ void video_lcd_command(const char *line)
     case 'k': s_reinit_hz = 0; s_reinit = true; printf("LCD re-init\n"); break;
     case 'l': s_letterbox = !s_letterbox; s_reconfig = true; printf("LETTERBOX %u\n", s_letterbox); break;
     case 'd': s_osd = !s_osd; printf("OSD %u\n", s_osd); break;
-    case 'v': { unsigned n = (unsigned)atoi(line); if (n < 1u) n = 1u; if (n > 4u) n = 4u; s_cfg.frame_div = (uint8_t)n; s_reconfig = true; printf("FRAME_DIV %u (draw every %u. frame)\n", n, n); break; }
-    case 'p': { unsigned m = (unsigned)atoi(line); s_cfg.field_mask = (uint8_t)(m & 3u); s_reconfig = true; printf("FIELDS mask=%u\n", m & 3u); break; }
-    case 'x': s_cfg.filter = line[strspn(line, " ")] == 'n' ? CVBS_FILTER_NEAREST : line[strspn(line, " ")] == 'b' ? CVBS_FILTER_BOX : CVBS_FILTER_LINEAR;
-        s_reconfig = true; printf("FILTER %d\n", s_cfg.filter); break;
-    case 'z': s_decode_off = !s_decode_off; printf("VIDEO decode %s\n", s_decode_off ? "paused" : "running"); break;
     case 'e': {
         if (!s_dec) break;
         static cvbs_event_t ev[CVBS_EV_N];
@@ -950,6 +942,9 @@ void video_lcd_command(const char *line)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
         break;
     }
+    case 'w': while (*line == ' ') ++line;   /* touch: Pw status, Pw <map> set */
+        if (*line) touch_set_map((unsigned)atoi(line)); else touch_print();
+        break;
     case 'u': {   /* colour: Pu <saturation/16> [chroma every N rows], 0 = off */
         char *rest = NULL;
         const int k = (int)strtol(line, &rest, 10);
@@ -961,15 +956,9 @@ void video_lcd_command(const char *line)
                s_cfg.colour, s_cfg.chroma_every);
         break;
     }
-    case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }
-    case 'b': { const int b = atoi(line); transport_lb_burst(b); printf("LOOPBACK burst=%d (0 single .. 3 incr16)\n", b); break; }
-    case 'h': { const int on = atoi(line) != 0; transport_lb_holes(on); printf("LOOPBACK holes=%d\n", on); break; }
-    case 'q': { const int m = atoi(line) < 0 ? 0 : atoi(line) > 2 ? 2 : atoi(line); transport_lb_mode(m);
-                printf("LOOPBACK feed mode=%d\n", m); break; }
-    case 'n': s_synth.noise = (uint8_t)atoi(line); printf("SYNTH noise=%u\n", s_synth.noise); break;
     default:
         printf("P commands: g grab, r <KiB> raw, s stats, t LCD test, f <MHz> LCD clock, k LCD re-init, o <x> <y>, m <hex>, i invert, l letterbox, d OSD, "
-               "p <mask>, x <n|l|b>, n <noise>\n");
+               "c CPU, u <k> [N] colour, w [map] touch, e events\n");
     }
 }
 

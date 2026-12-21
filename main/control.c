@@ -445,6 +445,8 @@ static void command(int c, unsigned *menu_idle)
     case 'x': if (s_menu_active) menu_action(); break;
     case 'c': rf_next_channel(); after_retune(); break;
     case 'b': rf_next_band(); after_retune(); break;
+    case CONTROL_PREV_CHANNEL: rf_prev_channel(); after_retune(); break;
+    case CONTROL_PREV_BAND: rf_prev_band(); after_retune(); break;
     case 's': scan(); break;
     case 'A': {
         profile_set_live_mode(!profile_live_mode());
