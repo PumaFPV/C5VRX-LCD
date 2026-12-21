@@ -54,6 +54,11 @@ typedef struct {
     /* NTSC colour: 0 off, else the saturation in 1/16 (16 = nominal). Each
      * row then also gets chroma (cvbs_row_chroma), one U/V pair per 4 pixels. */
     uint8_t colour;
+    uint8_t chroma_every;    /* colour: compute chroma on every Nth row, reuse in between (0/1 = every row) */
+    /* Skip drawing a line (keep its rows' old content) while the decoder is
+     * more than this many samples behind the producer (0 = never): a slow
+     * row path then costs rows, not sync. */
+    uint32_t skip_lag;
     /* Samples scanned per cvbs_process call while searching for sync
      * (0 = all). Searching costs ~12 cycles a sample on an ESP32-C5, too
      * much to run at 20 MS/s; a lock needs only a few consecutive lines,
@@ -84,6 +89,7 @@ typedef struct {
     uint64_t cyc_acq, cyc_edge, cyc_emit;   /* cycles in acquire, find_edge, emit_row (cfg.cycles) */
     uint64_t cyc_chroma, cyc_rowcb;         /* inside emit_row: chroma, row callback */
     uint32_t n_chroma, n_rows;              /* chroma computations, rows emitted */
+    uint32_t rows_skipped;                  /* rows not drawn: decoder behind (cfg.skip_lag) */
     uint64_t reads;          /* samples actually read */
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
     uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */

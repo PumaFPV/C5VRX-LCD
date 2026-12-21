@@ -573,7 +573,7 @@ static void stats_service(void)
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
                "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu "
-               "cyc_acq=%u%% cyc_edge=%u%% cyc_emit=%u%% row_cyc=%lu rowcb_cyc=%lu chroma_cyc=%lu rephase=%lu relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
+               "cyc_acq=%u%% cyc_edge=%u%% cyc_emit=%u%% row_cyc=%lu rowcb_cyc=%lu chroma_cyc=%lu rows_skipped=%lu rephase=%lu relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
@@ -584,7 +584,7 @@ static void stats_service(void)
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
                (unsigned long)s_synth_stalls, cyc_pct(&s_cyc[0], t->cyc_acq), cyc_pct(&s_cyc[1], t->cyc_edge),
                cyc_pct(&s_cyc[2], t->cyc_emit), (unsigned long)row_cyc, (unsigned long)rowcb_cyc, (unsigned long)chroma_cyc,
-               (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
+               (unsigned long)t->rows_skipped, (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
                (unsigned long)t->locking_fail, (unsigned long)(in_rate / 1000u), (unsigned long)t->holes,
                (unsigned long)t->holes_dropped);
     /* OSD: channel, lock, sync %, fps */
@@ -700,6 +700,13 @@ static void video_task(void *arg)
         if (f->ring != s_attached) {
             s_attached = f->ring;
             cvbs_attach(s_dec, f->ring, f->ring_samples, f->stride, f->head());
+            /* behind by more than half the ring: skip drawing lines rather
+             * than be lapped (run 59: colour rows lost sync after ~2/3 of
+             * each field) */
+            if (s_cfg.skip_lag != f->ring_samples / 2u) {
+                s_cfg.skip_lag = f->ring_samples / 2u;
+                s_reconfig = true;
+            }
         }
         if (f->holes) {
             uint64_t at[8]; uint32_t len[8]; unsigned n;
@@ -844,15 +851,19 @@ void video_lcd_command(const char *line)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
         break;
     }
-    case 'u': {   /* colour: Pu <saturation/16>, 0 = off */
-        int k = atoi(line);
+    case 'u': {   /* colour: Pu <saturation/16> [chroma every N rows], 0 = off */
+        char *rest = NULL;
+        int k = (int)strtol(line, &rest, 10);
+        const int every = rest ? atoi(rest) : 0;
+        if (every > 0 && every <= 8) s_cfg.chroma_every = (uint8_t)every;
+        if (!s_cfg.chroma_every) s_cfg.chroma_every = 4;
         if (k < 0) k = 0;
         if (k > 64) k = 64;
         if (k) make_colour_lut();
         s_cfg.colour = s_crgb && s_fb_y[1] && s_fb_c[1] ? (uint8_t)k : 0u;
         s_fb_on = s_cfg.colour != 0;
         s_reconfig = true;
-        printf("COLOUR %d (saturation %d/16, NTSC only; 0 off)\n", k, k);
+        printf("COLOUR %d (saturation %d/16, chroma every %u rows, NTSC only; 0 off)\n", k, k, s_cfg.chroma_every);
         break;
     }
     case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }

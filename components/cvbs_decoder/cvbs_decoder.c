@@ -113,7 +113,8 @@ struct cvbs_decoder {
     uint8_t lut2[512];
     int16_t chroma[2 * ((CVBS_MAX_WIDTH + CVBS_CHROMA_CELL - 1) / CVBS_CHROMA_CELL)];
     bool chroma_ok;
-    uint16_t chroma_row;           /* gray for the sum of two samples (fast emit path) */
+    uint16_t chroma_row;
+    uint64_t head_now;           /* gray for the sum of two samples (fast emit path) */
     int32_t lut_blank, lut_gain; /* what lut2 was built for */
     uint32_t step_q16, crop_q16;
     uint16_t box_n;
@@ -244,7 +245,7 @@ static const int8_t k_cos[64] = {    /* cos(2 pi i / 64) * 127 */
     0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126};
 #define BURST_A 112u                  /* 5.6 us after the sync edge */
 #define BURST_N 40u                   /* 2 us, ~7 cycles */
-#define CELL_N 8u                     /* ~1.4 cycles per chroma cell */
+#define CELL_N 6u                     /* ~1.1 cycles per chroma cell */
 #define DIFF 3u
 
 /* p: the line's samples (stride 1, no wrap, CELL_N + DIFF past the last
@@ -252,7 +253,8 @@ static const int8_t k_cos[64] = {    /* cos(2 pi i / 64) * 127 */
 static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32_t x, uint32_t step,
                        int32_t gain_q16, uint16_t row)
 {
-    if ((row & 1u) && d->chroma_ok && d->chroma_row == (uint16_t)(row - 1u)) return;   /* reuse */
+    const unsigned every = d->cfg.chroma_every > 1u ? d->cfg.chroma_every : 1u;
+    if (d->chroma_ok && row > d->chroma_row && row - d->chroma_row < every) return;   /* reuse */
     d->chroma_ok = false;
     d->chroma_row = row;
     /* burst: correlate the difference signal with e^{-j phase} */
@@ -619,7 +621,7 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
             const uint32_t c0 = d->cfg.cycles ? d->cfg.cycles() : 0u;
             chroma_row(d, p, b32, (uint32_t)((start_q8 & 255u) << 8) + ((uint32_t)d->t->active_start << 16) + d->crop_q16,
                        step, gain_q16, row);
-            if (d->cfg.cycles && !(row & 1u)) { d->st.cyc_chroma += d->cfg.cycles() - c0; ++d->st.n_chroma; }
+            if (d->cfg.cycles && d->chroma_row == row) { d->st.cyc_chroma += d->cfg.cycles() - c0; ++d->st.n_chroma; }
         }
         else
             d->chroma_ok = false;
@@ -922,8 +924,18 @@ line_out:;
         }
     }
     const bool wanted = !d->coast_field;
-    if (active && wanted && d->vlocked && d->lock != CVBS_UNLOCKED)
-        rows = output_line(d, (unsigned)(d->k - fk), line_q8);
+    if (active && wanted && d->vlocked && d->lock != CVBS_UNLOCKED) {
+        if (d->cfg.skip_lag && d->head_now > (line_q8 >> 8) + d->cfg.skip_lag) {
+            /* behind: advance the rows of this line without drawing them */
+            const unsigned i = (unsigned)(d->k - fk), al = d->t->active_lines, h = d->cfg.height;
+            while (d->next_row < h && (unsigned)(((uint32_t)d->next_row * 2u * al + al) / (2u * h)) <= i) {
+                ++d->next_row;
+                ++d->st.rows_skipped;
+            }
+        } else {
+            rows = output_line(d, (unsigned)(d->k - fk), line_q8);
+        }
+    }
 
     d->p_q8 += (uint64_t)d->period_q8;
     ++d->st.lines;
@@ -950,6 +962,7 @@ static inline void hole_pop(cvbs_decoder_t *d)
 unsigned cvbs_process(cvbs_decoder_t *d, uint64_t head)
 {
     if (!d->ring) return 0;
+    d->head_now = head;
     unsigned rows = 0;
     const uint64_t ring = (uint64_t)d->mask + 1u;
     const uint64_t oldest = head > ring - LAP_MARGIN ? head - (ring - LAP_MARGIN) : 0u;
