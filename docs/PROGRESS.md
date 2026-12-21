@@ -447,3 +447,7 @@ pads, heap at boot without PSRAM.
   chroma slot anyway). User: colour still looks drawn in blocks.
 - The LCD conversion now interpolates chroma: the second row of a pair averages with the next
   pair, each half cell weighs 3:1 towards its neighbour (runs in the LCD task, below the decoder).
+- Run 71 (interpolated chroma): user "colour edges much better, image noisier". Signal 54-59
+  (run 70: 60-63), jitter 2.2 (1.1), sync 98.7 %: a weaker signal. Also the LCD task took 29 %
+  (19 %), rows dropped ~6/s (busy buffer: the conversion ran into the next field), 26.8 fps.
+  Conversion rewritten: deltas once per cell, 4 px per 32-bit luma load, two 32-bit stores.

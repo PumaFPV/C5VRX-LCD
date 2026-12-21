@@ -245,6 +245,7 @@ static uint16_t *s_crgb;
  * drawn field. In colour mode the decoder only stores Y and chroma here;
  * the LCD task converts and sends the field during the next, undrawn one. */
 #define FB_CELLS ((W + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL)
+_Static_assert(W % CVBS_CHROMA_CELL == 0u && CVBS_CHROMA_CELL == 8u, "send_field converts whole 8-px cells, 4 px a word");
 static uint8_t *s_fb_y[2];
 static int16_t *s_fb_c[2];                 /* per row pair: FB_CELLS U/V pairs */
 static uint8_t s_fb_cf[2][H];              /* row's chroma slot + 1 (0: none) */
@@ -425,26 +426,32 @@ static void send_field(unsigned b)
             if (r > 0 && s_fb_cf[b][r - 1u] == sl && r + 1u < h && s_fb_cf[b][r + 1u]) sl2 = s_fb_cf[b][r + 1u];
             const int16_t *c = s_fb_c[b] + (size_t)(sl - 1u) * FB_CELLS * 2u;
             const int16_t *c2 = s_fb_c[b] + (size_t)(sl2 - 1u) * FB_CELLS * 2u;
-            int cu[FB_CELLS], cv[FB_CELLS];
+            /* Colour deltas once per cell (linear in U/V, so the half cells
+             * interpolate the deltas); 4 pixels a half cell = one 32-bit luma
+             * load and two 32-bit stores (run 71: the per-half-cell version
+             * took the LCD task from 19 % to 29 % and ran into the next field). */
+            int ddr[FB_CELLS], ddg[FB_CELLS], ddb[FB_CELLS];
             for (unsigned j = 0; j < FB_CELLS; ++j) {
-                cu[j] = (c[2 * j] + c2[2 * j]) >> 1;
-                cv[j] = (c[2 * j + 1] + c2[2 * j + 1]) >> 1;
+                const int u = (c[2 * j] + c2[2 * j]) >> 1, v = (c[2 * j + 1] + c2[2 * j + 1]) >> 1;
+                ddr[j] = (1167 * v) >> 10;
+                ddg[j] = -((404 * u + 595 * v) >> 10);
+                ddb[j] = (2081 * u) >> 10;
             }
-            for (unsigned j = 0, i = 0; j < FB_CELLS; ++j) {
+            const uint32_t *y4 = (const uint32_t *)y;
+            uint32_t *d2 = (uint32_t *)dst;
+            for (unsigned j = 0; j < FB_CELLS; ++j) {
                 for (unsigned half = 0; half < 2u; ++half) {
                     const unsigned jn = half ? (j + 1u < FB_CELLS ? j + 1u : j) : (j ? j - 1u : 0u);
-                    const int u = (3 * cu[j] + cu[jn]) >> 2, v = (3 * cv[j] + cv[jn]) >> 2;
-                    /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
-                    int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
+                    /* clamped to -256..255: 256 + delta + y stays inside 0..767 */
+                    int dr = (3 * ddr[j] + ddr[jn]) >> 2, dg = (3 * ddg[j] + ddg[jn]) >> 2, db = (3 * ddb[j] + ddb[jn]) >> 2;
                     dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
                     dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
                     db = db < -256 ? -256 : db > 255 ? 255 : db;
                     const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
-                    const unsigned e = i + CVBS_CHROMA_CELL / 2u < W ? i + CVBS_CHROMA_CELL / 2u : W;
-                    for (; i < e; ++i) {
-                        const unsigned yy = y[i];
-                        dst[i] = (uint16_t)(tr[yy] | tg[yy] | tb[yy]);
-                    }
+                    const uint32_t q = y4[2u * j + half];
+                    const unsigned a0 = q & 255u, a1 = (q >> 8) & 255u, a2 = (q >> 16) & 255u, a3 = q >> 24;
+                    d2[4u * j + 2u * half] = (uint32_t)(tr[a0] | tg[a0] | tb[a0]) | (uint32_t)(tr[a1] | tg[a1] | tb[a1]) << 16;
+                    d2[4u * j + 2u * half + 1u] = (uint32_t)(tr[a2] | tg[a2] | tb[a2]) | (uint32_t)(tr[a3] | tg[a3] | tb[a3]) << 16;
                 }
             }
         }
