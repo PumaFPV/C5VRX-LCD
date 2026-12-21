@@ -771,6 +771,25 @@ static IRAM_ATTR void tick(void *arg)
     if (woken) esp_timer_isr_dispatch_need_yield();
 }
 
+/* AHB at 48 MHz (240 / 5) instead of ESP-IDF's 40 (the chip's limit is 48).
+ * The radio RX DMA, the demod loopback, the BitScrambler and the LCD DMA share
+ * the AHB: at 40 MHz the loopback ran 7-8 of 9 input nodes behind in ~45 %
+ * of service calls and lapped ~25 times a minute; at 48 it stayed within 2 nodes
+ * 98.5 % of the time, ~6 re-phases a minute (board run 75). Every peripheral
+ * this firmware uses has its own clock source. Applied once the receiver
+ * runs, as tested; Pb 6 returns to 40 MHz until the next boot. */
+static void ahb_set(unsigned div)
+{
+    extern void transport_lb_lag_reset(void);
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    portENTER_CRITICAL(&mux);
+    clk_ll_ahb_set_divider(div);
+    clk_ll_bus_update();
+    portEXIT_CRITICAL(&mux);
+    transport_lb_lag_reset();
+    printf("AHB div=%u ahb_mhz=%u (Pb <5|6>; boot default 5 = 48 MHz after 12 s; lag histogram reset)\n", div, 240u / div);
+}
+
 static void video_task(void *arg)
 {
     (void)arg;
@@ -779,7 +798,11 @@ static void video_task(void *arg)
     const bool wdt = esp_task_wdt_add(NULL) == ESP_OK;
     for (;;) {
         if (wdt) (void)esp_task_wdt_reset();
-        if (esp_timer_get_time() > 12000000) fb_internal_alloc();   /* after the receiver's boot allocations */
+        if (esp_timer_get_time() > 12000000) {
+            fb_internal_alloc();   /* after the receiver's boot allocations */
+            static bool ahb_done;
+            if (!ahb_done) { ahb_done = true; if (s_src == VIDEO_SRC_DEMOD) ahb_set(5u); }
+        }
         /* Never hog the CPU: at priority 4 the receiver's control and gain
          * tasks only run when this task blocks. When it has not blocked for
          * 3 ms (a source or a search faster than the decoder), sleep one
@@ -1002,20 +1025,10 @@ void video_lcd_command(const char *line)
             printf("  %c p%u c%u k=%d v=%d line=%lu\n", ev[i].kind, ev[i].parity, ev[i].coast, ev[i].k, ev[i].val, (unsigned long)ev[i].line);
         break;
     }
-    case 'b': {   /* bench: AHB divider of the 240 MHz root (IDF: 6 = 40 MHz; 5 = 48 MHz, the limit) */
-        extern void transport_lb_lag_reset(void);
+    case 'b': {   /* AHB divider of the 240 MHz root: 5 = 48 MHz (default after boot), 6 = 40 MHz (IDF) */
         const unsigned div = (unsigned)atoi(line);
-        if (div == 5u || div == 6u) {
-            static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-            portENTER_CRITICAL(&mux);
-            clk_ll_ahb_set_divider(div);
-            clk_ll_bus_update();
-            portEXIT_CRITICAL(&mux);
-            transport_lb_lag_reset();
-        }
-        printf("AHB div=%lu ahb_mhz=%lu apb_div=%lu (Pb <5|6>, not saved; lag histogram reset)\n",
-               (unsigned long)clk_ll_ahb_get_divider(), 240ul / clk_ll_ahb_get_divider(),
-               (unsigned long)clk_ll_apb_get_divider());
+        if (div == 5u || div == 6u) ahb_set(div);
+        else printf("AHB div=%lu ahb_mhz=%lu (Pb <5|6>)\n", (unsigned long)clk_ll_ahb_get_divider(), 240ul / clk_ll_ahb_get_divider());
         break; }
     case 'y': { const unsigned us = (unsigned)atoi(line);
         if (us < 100u || us > 500u) { printf("TICK us=%lu (Py <100..500>)\n", (unsigned long)s_tick_us); break; }

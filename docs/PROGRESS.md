@@ -457,3 +457,12 @@ pads, heap at boot without PSRAM.
   run 71 (run 68: 3 %), no loopback skips, fewer re-phases (30; run 68: 71). Suspect: CPU traffic
   to internal RAM (more field rows there since run 70) slows the loopback DMA. A/B against a
   rebuilt run-68 build (firmware/shuttle_run68) pending.
+- Run 73 A/B (rebuilt run-68 build vs current, same drone position): equal. Signal 63 vs 59,
+  gain 33 in both, lag 8 of 9 nodes 29 % vs 28 %, sync 99.8/99.9 %, 29.9 fps: the weaker signal
+  and the loopback lag are not regressions (run 68 had colour every 4th row: less CPU traffic
+  to internal RAM). Run 74: VTX off (signal 2).
+- Run 75, AHB 40 vs 48 MHz (Pb, 240 MHz root / 6 vs / 5; the chip's AHB limit is 48): at 40 the
+  loopback was <= 2 nodes behind in 37 % of service calls, 7-8 in 45 %, 25 re-phases a minute;
+  at 48 within 2 nodes 98.5 %, 8 never, 6 re-phases a minute. Sync 99.6 -> 99.7 %, 29.5 fps
+  both, signal 63-65; user: looks the same. The AHB carries the radio RX DMA, the loopback, the
+  BitScrambler and the LCD DMA. 48 MHz is now the default, applied 12 s after boot.
