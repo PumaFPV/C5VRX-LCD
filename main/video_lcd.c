@@ -351,6 +351,13 @@ static bool lcd_push(const lcd_item_t *it)
 /* Convert colour field buffer b to RGB565 and send it (LCD task). */
 static void send_field(unsigned b)
 {
+    /* Convert below the video task's priority: the conversion is ~20 % of
+     * the CPU and must not take line time from the decoder in a drawn field
+     * (run 62: rows skipped while the LCD task ran at 6). It runs in the
+     * decoder's idle time, mostly the undrawn field; a late field only costs
+     * a dropped frame (the other buffer stays busy), not decoder time. */
+    const UBaseType_t prio = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, 4);
     const unsigned h = s_h;
     (void)lcd_window(0, s_y0, W, (uint16_t)h);
     const uint16_t *tr0 = s_crgb + 256, *tg0 = s_crgb + 768 + 256, *tb0 = s_crgb + 1536 + 256;
@@ -386,6 +393,7 @@ static void send_field(unsigned b)
         k = (k + 1u) % BLOCKS;
     }
     s_fb_busy[b] = false;
+    vTaskPrioritySet(NULL, prio);
 }
 
 static void lcd_task(void *arg)

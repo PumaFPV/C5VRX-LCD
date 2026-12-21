@@ -409,3 +409,4 @@ pads, heap at boot without PSRAM.
   lcd_wait_done() sleeps on an SPI completion notification. Burst angle search 64 -> 16 steps.
 - Run 60: colour every 4th row held the whole field; two reboots: task watchdog, IDLE starved >5 s (CPU fully used in colour). IDLE no longer watched; the video task is subscribed instead.
 - Run 61: 60 s, no reboot. Colour on (every 4th row): 25-30 fps, sync 97-98 %, ~300-800 lost lines/s, ~0.5 relocks/s, ~400 rows skipped/s (old content kept), row ~13.5k cycles, chroma ~8.7k per computation; LCD task 25 % CPU (conversion).
+- Run 62 A/B: decoder in IRAM vs flash: same (row ~13.4k, chroma ~7.7k after the table/gain changes; was 8.7k). Stalls are data, not code fetch. IRAM kept. Colour conversion now runs below the video task's priority.
