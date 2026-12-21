@@ -284,9 +284,9 @@ static void make_colour_lut(void)
 }
 
 /* Colour setting: saturation/16 (0 off) and chroma row period, in NVS
- * (namespace "lcdport"). Default on, 16, every 4th row. */
+ * (namespace "lcdport"). Default on, 16, every 2nd row. */
 #define COLOUR_DEFAULT 16
-#define CHROMA_EVERY_DEFAULT 4
+#define CHROMA_EVERY_DEFAULT 2   /* run 69: sharper than 4, ~11 rows skipped/s */
 static void colour_set(int k, int every)
 {
     if (every > 0 && every <= 8) s_cfg.chroma_every = (uint8_t)every;

@@ -435,3 +435,9 @@ pads, heap at boot without PSRAM.
   bursts of ~500), yields 0-6/s (was 15-80), video task 35 % CPU (was 40-46 %), sync avg 99.4 %
   (min 93.8 %), lost ~1.7 lines/s, 28.7 fps. Gain tasks got more time (gain_obs 7.3 %, gain_fast
   9.6 %). Loopback lag at 8 of 9 nodes: 3 % of service calls (run 67: ~15 %); 2 loopback skips.
+- Run 69 (video timer from the interrupt): no esp_timer task in TASKCPU any more (run 68: 8.8 %),
+  no reboot in 120 s. Colour every 2nd row (30-90 s): user "sharper"; sync avg 99.3 %, 28.2 fps,
+  lost ~6 lines/s, rows skipped ~11/s (one 1 s burst of 223), video task 40 % (35 % at every 4th).
+  Every 2nd row is now the default (a saved chroma_ev setting still wins).
+- Found: .gitignore's sdkconfig.* had kept sdkconfig.defaults.sensairshuttle out of git (a clean
+  checkout would have built without the board settings). Now tracked.
