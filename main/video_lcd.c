@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_attr.h"
+#include "esp_task_wdt.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_private/esp_clk.h"
@@ -637,7 +638,10 @@ static void video_task(void *arg)
 {
     (void)arg;
     int64_t run_since = esp_timer_get_time();
+    /* watched instead of IDLE (sdkconfig.defaults.sensairshuttle) */
+    const bool wdt = esp_task_wdt_add(NULL) == ESP_OK;
     for (;;) {
+        if (wdt) (void)esp_task_wdt_reset();
         /* Never hog the CPU: at priority 4 the receiver's control and gain
          * tasks only run when this task blocks. When it has not blocked for
          * 3 ms (a source or a search faster than the decoder), sleep one tick

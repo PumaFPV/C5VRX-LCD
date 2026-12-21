@@ -407,3 +407,4 @@ pads, heap at boot without PSRAM.
 - Colour mode now stores Y + chroma per row in a PSRAM field buffer (double-buffered); the LCD
   task converts and sends the field during the next (undrawn) field. One field more latency.
   lcd_wait_done() sleeps on an SPI completion notification. Burst angle search 64 -> 16 steps.
+- Run 60: colour every 4th row held the whole field; two reboots: task watchdog, IDLE starved >5 s (CPU fully used in colour). IDLE no longer watched; the video task is subscribed instead.
