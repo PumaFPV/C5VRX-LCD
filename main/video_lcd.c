@@ -745,17 +745,30 @@ static void video_task(void *arg)
         if (esp_timer_get_time() > 12000000) fb_internal_alloc();   /* after the receiver's boot allocations */
         /* Never hog the CPU: at priority 4 the receiver's control and gain
          * tasks only run when this task blocks. When it has not blocked for
-         * 3 ms (a source or a search faster than the decoder), sleep one tick
-         * so they and IDLE get >= 25%. Counted as yields. */
+         * 3 ms (a source or a search faster than the decoder), sleep one
+         * loopback tick so they get time. Counted as yields. */
+        /* Run 67: with this yield unconditional every 3 ms, a decoder that
+         * fell slightly behind never blocked again, yielded ~80 times a
+         * second and stayed behind for 10-15 s (~500 rows skipped/s, against
+         * ~30 when caught up). So: no yield while it is catching up (backlog
+         * over 1/8 ring, ~0.4 ms), unless it has not blocked for 12 ms (a
+         * field's drawn part; the undrawn field leaves the lower tasks time). */
         int64_t now = esp_timer_get_time();
-        if (now - run_since > 3000) {
-            ++s_st.yields;
-            /* Block for two loopback ticks (~400 us), not a 1 ms RTOS tick:
-             * the lower tasks run meanwhile, the demod ring does not lap. */
-            (void)ulTaskNotifyTake(pdTRUE, 0);
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
-            run_since = esp_timer_get_time();
+        const int64_t unblocked = now - run_since;
+        if (unblocked > 3000) {
+            const video_feed_t *yf = s_dec ? feed() : NULL;
+            uint64_t backlog = 0u;
+            if (yf && yf->ring == s_attached) {
+                const uint64_t h = yf->head(), c = cvbs_consumed(s_dec);
+                backlog = h > c ? h - c : 0u;
+            }
+            if (unblocked > 12000 || !yf || backlog < yf->ring_samples / 8u) {
+                ++s_st.yields;
+                /* one loopback tick (~200 us), not a 1 ms RTOS tick */
+                (void)ulTaskNotifyTake(pdTRUE, 0);
+                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+                run_since = esp_timer_get_time();
+            }
         }
         const int64_t w0 = esp_timer_get_time();
         if (ulTaskNotifyTake(pdTRUE, 0) == 0) {
