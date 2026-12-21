@@ -411,3 +411,4 @@ pads, heap at boot without PSRAM.
 - Run 61: 60 s, no reboot. Colour on (every 4th row): 25-30 fps, sync 97-98 %, ~300-800 lost lines/s, ~0.5 relocks/s, ~400 rows skipped/s (old content kept), row ~13.5k cycles, chroma ~8.7k per computation; LCD task 25 % CPU (conversion).
 - Run 62 A/B: decoder in IRAM vs flash: same (row ~13.4k, chroma ~7.7k after the table/gain changes; was 8.7k). Stalls are data, not code fetch. IRAM kept. Colour conversion now runs below the video task's priority.
 - Run 63: user "clean". Colour on at boot: 22-30 fps, sync 97.7-99.9 %, lost 0-18 lines/s (was ~800), ~250 rows skipped/s, no reboot. User: keep the PSRAM field-buffer design.
+- Run 64 (split field buffer): no reboot. row_cyc ~12.3k (run 63 13.4k), rowcb ~5.1k (6.0k), rows skipped ~26/s (run 63 ~270/s), sync 97.4-100 %, lost 0-9/s, 24-30 fps. Internal heap left 12.3 KB (largest block 6.9 KB) after the allocation: little headroom for later internal allocations.
