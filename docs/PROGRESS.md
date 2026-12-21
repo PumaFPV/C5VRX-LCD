@@ -451,3 +451,9 @@ pads, heap at boot without PSRAM.
   (run 70: 60-63), jitter 2.2 (1.1), sync 98.7 %: a weaker signal. Also the LCD task took 29 %
   (19 %), rows dropped ~6/s (busy buffer: the conversion ran into the next field), 26.8 fps.
   Conversion rewritten: deltas once per cell, 4 px per 32-bit luma load, two 32-bit stores.
+- Run 72 (faster conversion): user "much better". No reboot, 0 rows dropped by the LCD (run 71:
+  ~6/s), 28.6 fps, sync 99.3 %, rows skipped ~11/s. Signal 44-57 with the drone at the same
+  place (run 70: 60-63), gain 46 (42). Loopback lag 8 of 9 nodes in ~29 % of service calls since
+  run 71 (run 68: 3 %), no loopback skips, fewer re-phases (30; run 68: 71). Suspect: CPU traffic
+  to internal RAM (more field rows there since run 70) slows the loopback DMA. A/B against a
+  rebuilt run-68 build (firmware/shuttle_run68) pending.
