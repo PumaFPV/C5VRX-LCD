@@ -7,7 +7,7 @@ endif()
 # Board: xiao (default, upstream) or sensairshuttle (C5VRX-LCD port):
 #   idf.py -B build-shuttle -DC5VRX_BOARD=sensairshuttle build
 # sensairshuttle options: -DC5VRX_PSRAM=0 (PSRAM off variant), -DC5VRX_PSRAM120=0 (PSRAM and flash
-# at 80 MHz instead of the default 120), -DC5VRX_SYNTH=1
+# at 80 MHz instead of the default 120), -DC5VRX_SYNTH=1, -DC5VRX_DEMO=1 (demo mode at boot)
 # (synthetic video source, no RF). Each board keeps its sdkconfig in its build dir.
 if(NOT DEFINED C5VRX_BOARD)
     set(C5VRX_BOARD xiao)
