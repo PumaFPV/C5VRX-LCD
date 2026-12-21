@@ -193,6 +193,11 @@ static void osd_row(uint8_t *px, unsigned row)
 
 /* ---------------- grab and raw capture ---------------- */
 static uint8_t *s_grab;                /* GRAB_BAND rows */
+/* Colour grab (Ph): the next converted field as the LCD gets it (RGB565,
+ * byte-swapped as sent), copied by the LCD task, dumped by the console. */
+static uint16_t *s_cgrab;
+static volatile uint8_t s_cgrab_state;   /* 0 idle, 1 requested, 2 copying, 3 ready */
+static volatile unsigned s_cgrab_h;
 static unsigned s_grab_band_rows;
 static volatile int s_grab_band = -1;  /* band being captured, -1 idle */
 static volatile bool s_grab_ready;
@@ -433,6 +438,8 @@ static void send_field(unsigned b)
     (void)lcd_window(0, s_y0, W, (uint16_t)h);
     const uint16_t *tr0 = s_crgb + 256, *tg0 = s_crgb + 768 + 256, *tb0 = s_crgb + 1536 + 256;
     unsigned k = 0;
+    const bool cgrab = s_cgrab_state == 1u && s_cgrab;
+    if (cgrab) s_cgrab_state = 2u;
     for (unsigned r0 = 0; r0 < h; r0 += BLOCK_ROWS) {
         const unsigned n = h - r0 < BLOCK_ROWS ? h - r0 : BLOCK_ROWS;
         { const uint32_t w0 = lcd_cycles(); lcd_wait_done(s_ticket[k]); s_lw_sum += lcd_cycles() - w0; ++s_lw_n; }
@@ -486,12 +493,14 @@ static void send_field(unsigned b)
             if (rc < s_lcv_min) s_lcv_min = rc;
             s_lcv_sum += rc; ++s_lcv_n;
         }
+        if (cgrab) memcpy(s_cgrab + (size_t)r0 * W, s_block[k], n * W * 2u);
         const uint32_t q0 = lcd_cycles();
         const uint32_t t = lcd_queue(s_block[k], n * W * 2u);
         { const uint32_t qc = lcd_cycles() - q0; if (qc < s_lq_min) s_lq_min = qc; s_lq_sum += qc; ++s_lq_n; }
         if (t) s_ticket[k] = t;
         k = (k + 1u) % BLOCKS;
     }
+    if (cgrab) { s_cgrab_h = h; s_cgrab_state = 3u; }
     s_fb_busy[b] = false;
     vTaskPrioritySet(NULL, prio);
 }
@@ -1032,6 +1041,12 @@ void video_lcd_command(const char *line)
     const char c = *line ? *line++ : 0;
     lcd_settings_t ls = *lcd_settings();
     switch (c) {
+    case 'h':   /* colour grab: the next field as sent to the LCD */
+        if (s_cgrab_state) { printf("CGRAB_REFUSED busy\n"); break; }
+        if (!s_cgrab) s_cgrab = heap_caps_malloc((size_t)W * H * 2u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_cgrab) { printf("CGRAB_REFUSED no_memory\n"); break; }
+        s_cgrab_state = 1u;
+        break;
     case 'g':
         if (s_grab_band >= 0) { printf("GRAB_REFUSED busy\n"); break; }
         /* Allocated on demand: the whole picture with PSRAM, 40-row bands
@@ -1158,7 +1173,7 @@ static void task_cpu_report(void)
 static void hex_line(const char *tag, unsigned a, unsigned b, const uint8_t *p, unsigned n)
 {
     static const char hex[] = "0123456789abcdef";
-    static char out[2 * 512 + 1];
+    static char out[2 * 2 * W + 1];
     for (unsigned i = 0; i < n; ++i) { out[2 * i] = hex[p[i] >> 4]; out[2 * i + 1] = hex[p[i] & 15u]; }
     out[2 * n] = 0;
     printf("%s %u %u %s\n", tag, a, b, out);
@@ -1183,6 +1198,25 @@ void video_lcd_console_poll(void)
         s_dumping = false;
         if (b0 + s_grab_band_rows >= s_h) { printf("GRAB_END\n"); s_grab_band = -1; }
         else { s_grab_rows_seen = 0; s_grab_ready = false; s_grab_band = (int)band + 1; }
+    }
+    static int64_t cgrab_t0;
+    if (s_cgrab_state != 1u) cgrab_t0 = 0;
+    else if (!cgrab_t0) cgrab_t0 = esp_timer_get_time();
+    if (s_cgrab_state == 1u && (esp_timer_get_time() - s_last_drawn_us > 1000000 || esp_timer_get_time() - cgrab_t0 > 3000000)) {
+        printf("CGRAB_REFUSED no_colour_field (no colour field drawn for 1-3 s)\n");
+        s_cgrab_state = 0;
+    }
+    if (s_cgrab_state == 3u) {
+        s_dumping = true;
+        const unsigned h = s_cgrab_h;
+        printf("CGRAB_BEGIN w=%u h=%u y0=%u format=rgb565be\n", W, h, s_y0);
+        for (unsigned r = 0; r < h; ++r) {
+            hex_line("CGRAB_ROW", r, W, (const uint8_t *)(s_cgrab + (size_t)r * W), W * 2u);
+            if (!(r & 7u)) vTaskDelay(1);
+        }
+        printf("CGRAB_END\n");
+        s_dumping = false;
+        s_cgrab_state = 0;
     }
     if (s_cap.ready) {
         s_dumping = true;
