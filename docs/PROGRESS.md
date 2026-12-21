@@ -382,3 +382,4 @@ pads, heap at boot without PSRAM.
   line ~170. Radio ring 59.75 KiB on the PSRAM shuttle build (lap = 24 NTSC lines + 87 samples, still
   seen as a re-phase), demod ring 32 KiB. firmware/shuttle_prev holds the run-52 build.
 - Run 53: 59.75 KiB radio ring much worse (loopback trailed across the whole ring, still lapped; 32 KiB demod ring lost ~2000 lines/s). Reverted.
+- Run 54: 80 MHz every frame best (sync 97-99 %, lost ~0-80/s, ~25 re-phases/s); 60 MHz: lcd_drop ~2000/s, lost ~1000/s, many tears. (Pv 2 was not reached: log too short.) The BitScrambler has no clock control; remaining lever: its [D,D] output doubles the loopback write traffic.
