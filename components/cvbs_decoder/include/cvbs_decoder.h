@@ -82,6 +82,8 @@ typedef struct {
 typedef struct {
     uint64_t samples;        /* input samples consumed (skipped included) */
     uint64_t cyc_acq, cyc_edge, cyc_emit;   /* cycles in acquire, find_edge, emit_row (cfg.cycles) */
+    uint64_t cyc_chroma, cyc_rowcb;         /* inside emit_row: chroma, row callback */
+    uint32_t n_chroma, n_rows;              /* chroma computations, rows emitted */
     uint64_t reads;          /* samples actually read */
     uint32_t fields, lines, syncs_found, syncs_missed, lines_lost, relocks;
     uint32_t coasted;        /* lines of undrawn fields run on the flywheel alone */

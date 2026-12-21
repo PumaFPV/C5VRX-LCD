@@ -605,8 +605,12 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         d->st.reads += 2u * w;
         if (d->cfg.colour && d->std == CVBS_STD_NTSC && st == 1u &&
             (b32 & mask) + ((x + (w + CVBS_CHROMA_CELL) * step) >> 16) + CELL_N + DIFF + BURST_A + BURST_N <= mask)
+        {
+            const uint32_t c0 = d->cfg.cycles ? d->cfg.cycles() : 0u;
             chroma_row(d, p, b32, (uint32_t)((start_q8 & 255u) << 8) + ((uint32_t)d->t->active_start << 16) + d->crop_q16,
                        step, gain_q16, row);
+            if (d->cfg.cycles && !(row & 1u)) { d->st.cyc_chroma += d->cfg.cycles() - c0; ++d->st.n_chroma; }
+        }
         else
             d->chroma_ok = false;
         goto emitted;
@@ -649,7 +653,12 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
 #undef RDO
 emitted:
     ++d->fi.rows_out;
-    if (d->row_cb) d->row_cb(d->ctx, row, out, (uint16_t)w);
+    if (d->row_cb) {
+        const uint32_t c0 = d->cfg.cycles ? d->cfg.cycles() : 0u;
+        d->row_cb(d->ctx, row, out, (uint16_t)w);
+        if (d->cfg.cycles) d->st.cyc_rowcb += d->cfg.cycles() - c0;
+    }
+    ++d->st.n_rows;
 }
 static void emit_row(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
 {

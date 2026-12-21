@@ -1,0 +1,11 @@
+# C5VRX-LCD port: the decoder is the per-sample hot path. Keep its code and
+# its tables (sine table, timing) in internal RAM, not behind the flash/PSRAM
+# cache (board run 57: colour rows cost ~3x the estimate from flash). The
+# build without PSRAM has no internal RAM to spare for it.
+[mapping:cvbs_decoder]
+archive: libcvbs_decoder.a
+entries:
+    if SPIRAM = y:
+        cvbs_decoder (noflash)
+    else:
+        * (default)

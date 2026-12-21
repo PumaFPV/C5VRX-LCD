@@ -271,7 +271,7 @@ static QueueHandle_t s_lcdq;
 static volatile uint32_t s_items_in, s_items_done;
 static volatile bool s_blk_pending[BLOCKS];
 
-static bool block_free(unsigned b)
+static IRAM_ATTR bool block_free(unsigned b)
 {
     return !s_blk_pending[b] && (int32_t)(lcd_blocks_done() - s_ticket[b]) >= 0;
 }
@@ -312,7 +312,7 @@ static void lcd_task(void *arg)
     }
 }
 
-static void flush_block(void)
+static IRAM_ATTR void flush_block(void)
 {
     if (!s_rows_in_block) return;
     s_blk_pending[s_cur] = true;
@@ -328,7 +328,7 @@ static void flush_block(void)
 
 static volatile bool s_ui_active;
 
-static void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
+static IRAM_ATTR void on_row(void *ctx, uint16_t row, const uint8_t *px, uint16_t width)
 {
     (void)ctx;
     ++s_st.rows;
@@ -499,11 +499,17 @@ static void stats_service(void)
     const uint64_t in_rate = now_head >= last_head ? now_head - last_head : 0u;
     last_head = now_head;
     static const char *const lock_name[] = {"NONE", "LOCKING", "LOCKED"};
+    /* per emitted row / per chroma computation, this interval */
+    static uint64_t l_emit, l_cb, l_ch; static uint32_t l_rows, l_nch;
+    const uint32_t drows = t->n_rows - l_rows, dnch = t->n_chroma - l_nch;
+    const uint64_t row_cyc = drows ? (t->cyc_emit - l_emit) / drows : 0u, rowcb_cyc = drows ? (t->cyc_rowcb - l_cb) / drows : 0u;
+    const uint64_t chroma_cyc = dnch ? (t->cyc_chroma - l_ch) / dnch : 0u;
+    l_emit = t->cyc_emit; l_cb = t->cyc_rowcb; l_ch = t->cyc_chroma; l_rows = t->n_rows; l_nch = t->n_chroma;
     const cvbs_lock_t lk = cvbs_lock_state(s_dec);
     if (s_stats_on)
         printf("VSTAT src=%s fps=%lu fields=%lu lock=%s std=%s vlock=%u sync=%lu.%lu%% missed=%lu lost=%lu relocks=%lu "
                "cpu=%u%% busy=%u%% yields=%lu spi_mhz=%lu max_us=%lu lcd_drop=%lu tip=%u blank=%u jit=%d.%02d period=%lu.%02lu synth_stall=%lu "
-               "cyc_acq=%u%% cyc_edge=%u%% cyc_emit=%u%% rephase=%lu relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
+               "cyc_acq=%u%% cyc_edge=%u%% cyc_emit=%u%% row_cyc=%lu rowcb_cyc=%lu chroma_cyc=%lu rephase=%lu relock_miss=%lu relock_lap=%lu locking_fail=%lu in_ksps=%lu holes=%lu holes_dropped=%lu\n",
                s_src == VIDEO_SRC_SYNTH ? "SYNTH" : "DEMOD", (unsigned long)s_st.drawn, (unsigned long)s_st.fields,
                lock_name[lk], cvbs_standard(s_dec) == CVBS_STD_NTSC ? "NTSC" : "PAL", s_st.last.vlocked,
                (unsigned long)(lines ? s_st.found * 100u / lines : 0u), (unsigned long)(lines ? s_st.found * 1000u / lines % 10u : 0u),
@@ -513,7 +519,8 @@ static void stats_service(void)
                s_st.last.jitter_q8 / 256, (s_st.last.jitter_q8 % 256) * 100 / 256,
                (unsigned long)(s_st.last.period_q16 >> 16), (unsigned long)((s_st.last.period_q16 & 0xffffu) * 100u >> 16),
                (unsigned long)s_synth_stalls, cyc_pct(&s_cyc[0], t->cyc_acq), cyc_pct(&s_cyc[1], t->cyc_edge),
-               cyc_pct(&s_cyc[2], t->cyc_emit), (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
+               cyc_pct(&s_cyc[2], t->cyc_emit), (unsigned long)row_cyc, (unsigned long)rowcb_cyc, (unsigned long)chroma_cyc,
+               (unsigned long)t->rephase, (unsigned long)t->relock_miss, (unsigned long)t->relock_lap,
                (unsigned long)t->locking_fail, (unsigned long)(in_rate / 1000u), (unsigned long)t->holes,
                (unsigned long)t->holes_dropped);
     /* OSD: channel, lock, sync %, fps */
