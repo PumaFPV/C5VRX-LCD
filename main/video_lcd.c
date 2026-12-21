@@ -31,6 +31,7 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_task_wdt.h"
+#include "nvs.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_private/esp_clk.h"
@@ -268,6 +269,44 @@ static void make_colour_lut(void)
     }
 }
 
+/* Colour setting: saturation/16 (0 off) and chroma row period, in NVS
+ * (namespace "lcdport"). Default on, 16, every 4th row. */
+#define COLOUR_DEFAULT 16
+#define CHROMA_EVERY_DEFAULT 4
+static void colour_set(int k, int every)
+{
+    if (every > 0 && every <= 8) s_cfg.chroma_every = (uint8_t)every;
+    if (!s_cfg.chroma_every) s_cfg.chroma_every = CHROMA_EVERY_DEFAULT;
+    k = k < 0 ? 0 : k > 64 ? 64 : k;
+    if (k) make_colour_lut();
+    s_cfg.colour = s_crgb && s_fb_y[1] && s_fb_c[1] ? (uint8_t)k : 0u;
+    s_fb_on = s_cfg.colour != 0;
+}
+static void colour_save(int k)
+{
+    k = k < 0 ? 0 : k > 64 ? 64 : k;
+    nvs_handle_t h;
+    if (nvs_open("lcdport", NVS_READWRITE, &h) != ESP_OK) return;
+    /* the request, not the result: a board without PSRAM keeps asking */
+    (void)nvs_set_u8(h, "colour", (uint8_t)k);
+    (void)nvs_set_u8(h, "chroma_ev", s_cfg.chroma_every);
+    (void)nvs_commit(h);
+    nvs_close(h);
+}
+static void colour_load(void)
+{
+    uint8_t k = COLOUR_DEFAULT, every = CHROMA_EVERY_DEFAULT;
+    nvs_handle_t h;
+    if (nvs_open("lcdport", NVS_READONLY, &h) == ESP_OK) {
+        (void)nvs_get_u8(h, "colour", &k);
+        (void)nvs_get_u8(h, "chroma_ev", &every);
+        nvs_close(h);
+    }
+    colour_set(k, every);
+    printf("COLOUR boot %u (saturation %u/16, chroma every %u rows%s)\n", s_cfg.colour, s_cfg.colour,
+           s_cfg.chroma_every, k && !s_cfg.colour ? "; no PSRAM: gray" : "");
+}
+
 static void make_lut(void)
 {
     for (unsigned g = 0; g < 256u; ++g) {
@@ -398,7 +437,10 @@ static IRAM_ATTR void fb_row(uint16_t row, const uint8_t *px, uint16_t width)
     const bool osd = s_osd && row >= OSD_Y && row < OSD_Y + OSD_ROWS;
     if (osd) osd_row(y, row);
     if (c && !osd) {
-        memcpy(s_fb_c[b] + (size_t)(row / 2u) * FB_CELLS * 2u, c, (cells < FB_CELLS ? cells : FB_CELLS) * 2u * sizeof(int16_t));
+        /* slot per row pair: the even row writes it (chroma changes every
+         * 2nd row at most), the odd row only flags it */
+        if (!(row & 1u) || !s_fb_cf[b][row - 1u])
+            memcpy(s_fb_c[b] + (size_t)(row / 2u) * FB_CELLS * 2u, c, (cells < FB_CELLS ? cells : FB_CELLS) * 2u * sizeof(int16_t));
         s_fb_cf[b][row] = 1;
     } else {
         s_fb_cf[b][row] = 0;
@@ -750,6 +792,7 @@ esp_err_t video_lcd_start(video_source_t src)
                             .hcrop_permille = 0, .field_mask = 1, .frame_div = 1, .acq_budget = 1024,
                             .cycles = lcd_cycles,
                             .lap_samples = src == VIDEO_SRC_DEMOD ? RAW_RING_BYTES / 2u : 0u};
+    colour_load();
     s_dec = cvbs_init(s_dec_mem, &s_cfg);
     cvbs_set_callbacks(s_dec, on_row, on_field, NULL);
     apply_geometry();
@@ -857,17 +900,13 @@ void video_lcd_command(const char *line)
     }
     case 'u': {   /* colour: Pu <saturation/16> [chroma every N rows], 0 = off */
         char *rest = NULL;
-        int k = (int)strtol(line, &rest, 10);
+        const int k = (int)strtol(line, &rest, 10);
         const int every = rest ? atoi(rest) : 0;
-        if (every > 0 && every <= 8) s_cfg.chroma_every = (uint8_t)every;
-        if (!s_cfg.chroma_every) s_cfg.chroma_every = 4;
-        if (k < 0) k = 0;
-        if (k > 64) k = 64;
-        if (k) make_colour_lut();
-        s_cfg.colour = s_crgb && s_fb_y[1] && s_fb_c[1] ? (uint8_t)k : 0u;
-        s_fb_on = s_cfg.colour != 0;
+        colour_set(k, every);
+        colour_save(k);
         s_reconfig = true;
-        printf("COLOUR %d (saturation %d/16, chroma every %u rows, NTSC only; 0 off)\n", k, k, s_cfg.chroma_every);
+        printf("COLOUR %u (saturation %u/16, chroma every %u rows, NTSC only; 0 off; saved)\n", s_cfg.colour,
+               s_cfg.colour, s_cfg.chroma_every);
         break;
     }
     case 'a': { const int a = atoi(line); transport_lb_priority(a); printf("LOOPBACK dma_priority=%d (0 off, 1 radio>loopback, 2 radio=LCD>loopback)\n", a); break; }

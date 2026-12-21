@@ -114,6 +114,8 @@ struct cvbs_decoder {
     int16_t chroma[2 * ((CVBS_MAX_WIDTH + CVBS_CHROMA_CELL - 1) / CVBS_CHROMA_CELL)];
     bool chroma_ok;
     uint16_t chroma_row;
+    uint8_t kq_colour;
+    int32_t kq_gain, kq;
     uint64_t head_now;           /* gray for the sum of two samples (fast emit path) */
     int32_t lut_blank, lut_gain; /* what lut2 was built for */
     uint32_t step_q16, crop_q16;
@@ -191,9 +193,11 @@ void cvbs_reset_lock(cvbs_decoder_t *d)
     d->period_q8 = d->t->period_q8;
 }
 
+static void cs_init(void);
 cvbs_decoder_t *cvbs_init(void *mem, const cvbs_config_t *cfg)
 {
     if (!mem || !cfg) return NULL;
+    cs_init();
     cvbs_decoder_t *d = mem;
     memset(d, 0, sizeof(*d));
     d->std = CVBS_STD_PAL;
@@ -243,8 +247,20 @@ static const int8_t k_cos[64] = {    /* cos(2 pi i / 64) * 127 */
     0, -12, -25, -37, -49, -60, -71, -81, -90, -98, -106, -112, -117, -122, -125, -126,
     -127, -126, -125, -122, -117, -112, -106, -98, -90, -81, -71, -60, -49, -37, -25, -12,
     0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126};
+/* cos and -sin of the same index in one word: low half cos, high half -sin
+ * (one load a sample instead of two; the loads stall behind the DMA) */
+typedef struct { int16_t c, ns; } cs_t;
+static cs_t k_cs[64];
+static void cs_init(void)
+{
+    if (k_cs[0].c) return;
+    for (unsigned i = 0; i < 64u; ++i) {
+        k_cs[i].c = k_cos[i];
+        k_cs[i].ns = (int16_t)-k_cos[(i + 48u) & 63u];
+    }
+}
 #define BURST_A 112u                  /* 5.6 us after the sync edge */
-#define BURST_N 40u                   /* 2 us, ~7 cycles */
+#define BURST_N 32u                   /* 1.6 us, ~5.7 cycles */
 #define CELL_N 6u                     /* ~1.1 cycles per chroma cell */
 #define DIFF 3u
 
@@ -262,9 +278,9 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
     uint32_t ph = (b32 + BURST_A) * FSC_STEP;
     for (unsigned k = 0; k < BURST_N; ++k, ph += FSC_STEP) {
         const int32_t s = (int32_t)p[BURST_A + k] - (int32_t)p[BURST_A + k + DIFF];
-        const unsigned i = ph >> 26;
-        bi += s * k_cos[i];
-        bq -= s * k_cos[(i + 48u) & 63u];                  /* -sin */
+        const cs_t t = k_cs[ph >> 26];
+        bi += s * t.c;
+        bq += s * t.ns;
     }
     /* burst amplitude ~ |b| / (N * 127 / 2) / 2 codes (difference doubles
      * it); need >= ~1 code: |b| >= N * 127 / 2 * 2 / ... keep it simple */
@@ -296,8 +312,16 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
      * gives N * 127 / 2 per code of amplitude, the demod passes 3.58 MHz at
      * ~0.77, a code is gain_q16 / 256 gray: k = gain/256 * sat/16 * 2 /
      * (N * 127 * 1.99 * 0.77), Q16 */
-    const int32_t k_q16 = (int32_t)(((int64_t)gain_q16 * d->cfg.colour * 2 * 1000 * 1000 << 16) /
-                                    ((int64_t)256 * 16 * CELL_N * 127 * 1990 * 770));
+    /* (a 64-bit division: only when the gain moved by > 1/32 or the
+     * saturation changed) */
+    if (d->kq_colour != d->cfg.colour || gain_q16 - d->kq_gain > (d->kq_gain >> 5) ||
+        d->kq_gain - gain_q16 > (d->kq_gain >> 5)) {
+        d->kq_colour = d->cfg.colour;
+        d->kq_gain = gain_q16;
+        d->kq = (int32_t)(((int64_t)gain_q16 * d->cfg.colour * 2 * 1000 * 1000 << 16) /
+                          ((int64_t)256 * 16 * CELL_N * 127 * 1990 * 770));
+    }
+    const int32_t k_q16 = d->kq;
     const unsigned cells = (d->cfg.width + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL;
     int16_t *out = d->chroma;
     for (unsigned j = 0; j < cells; ++j) {
@@ -308,9 +332,9 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
         uint32_t cph = (b32 + o) * FSC_STEP;
         for (unsigned k = 0; k < CELL_N; ++k, cph += FSC_STEP) {
             const int32_t s = (int32_t)q[k] - (int32_t)q[k + DIFF];
-            const unsigned i = ((cph >> 26) - rot) & 63u;
-            ci += s * k_cos[i];
-            cq -= s * k_cos[(i + 48u) & 63u];
+            const cs_t t = k_cs[((cph >> 26) - rot) & 63u];
+            ci += s * t.c;
+            cq += s * t.ns;
         }
         int32_t U = (ci * k_q16) >> 16, V = (cq * k_q16) >> 16;
         U = U > 255 ? 255 : U < -255 ? -255 : U;
