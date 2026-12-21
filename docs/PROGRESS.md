@@ -430,3 +430,8 @@ pads, heap at boot without PSRAM.
   400-550 skips/s, so the R7 harmonic is not visible. Loopback lag reaches 8 of 9 nodes in both.
   PSRAM + flash at 120 MHz is now the sensairshuttle default (-DC5VRX_PSRAM120=0 for 80 MHz).
 - Scan keeps the current channel's name when the found frequency matches (R7 rather than F8).
+- Run 68 (video task: no forced yield while the decoder catches up, 200 us yield): user "very
+  good, colours pop". 90 s, no reboot: rows skipped ~5/s (max 27; run 67 ~120-180/s with 10-15 s
+  bursts of ~500), yields 0-6/s (was 15-80), video task 35 % CPU (was 40-46 %), sync avg 99.4 %
+  (min 93.8 %), lost ~1.7 lines/s, 28.7 fps. Gain tasks got more time (gain_obs 7.3 %, gain_fast
+  9.6 %). Loopback lag at 8 of 9 nodes: 3 % of service calls (run 67: ~15 %); 2 loopback skips.
