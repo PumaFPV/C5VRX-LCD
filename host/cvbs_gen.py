@@ -143,7 +143,10 @@ def content(name, x, y, t):
 def generate(std="pal", content_name="card", seconds=1.0, tip=14.0, blank=25.0, white=None,
              noise=0.0, clicks=0.0, click_amp=20.0, jitter_ns=0.0, ppm=0.0,
              drift_amp=0.0, drift_off=0.0, drift_hz=2.0, dropouts=0.0, dropout_us=200.0,
-             burst=True, rise_ns=150.0, start_line=1, start_offset_us=0.0, seed=1):
+             burst=True, rise_ns=150.0, start_line=1, start_offset_us=0.0, seed=1, hue_wheel=0.0):
+    # hue_wheel > 0: chroma of that amplitude (x the sync depth) across the active line,
+    # hue turning once from left to right; burst and chroma on one continuous
+    # subcarrier (absolute time), as a camera sends it.
     s = STD[std]
     rng = np.random.default_rng(seed)
     if white is None:
@@ -198,7 +201,12 @@ def generate(std="pal", content_name="card", seconds=1.0, tip=14.0, blank=25.0, 
             if burst and first == "h":
                 b0, bw = s["burst"]
                 m = (tau >= b0) & (tau < b0 + bw)
-                v[m] += 0.5 * (blank - tip) * np.sin(2 * np.pi * s["fsc"] * tau[m])
+                ph = tau[m] + (t_line if hue_wheel else 0.0)
+                v[m] += 0.5 * (blank - tip) * np.sin(2 * np.pi * s["fsc"] * ph)
+            if hue_wheel and video and fy is not None:
+                x = (tau - s["a0"]) / s["aw"]
+                m = (x >= 0) & (x < 1)
+                v[m] += hue_wheel * (blank - tip) * np.sin(2 * np.pi * s["fsc"] * (tau[m] + t_line) + np.pi + 2 * np.pi * x[m])
             v = v - low * (blank - tip)
             out[i0:i1] = v
         t_line += T

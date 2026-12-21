@@ -114,6 +114,10 @@ struct cvbs_decoder {
     int16_t chroma[2 * ((CVBS_MAX_WIDTH + CVBS_CHROMA_CELL - 1) / CVBS_CHROMA_CELL)];
     bool chroma_ok;
     uint16_t chroma_row;
+    /* burst vector smoothed over the chroma rows of a field (chroma_row) */
+    int32_t bf_i, bf_q;
+    uint16_t bf_row;
+    bool bf_ok;
     uint8_t kq_colour;
     int32_t kq_gain, kq;
     uint64_t head_now;           /* gray for the sum of two samples (fast emit path) */
@@ -284,6 +288,18 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
         bi += s * t.c;
         bq += s * t.ns;
     }
+    /* Smooth the burst over the field's chroma rows (f = (meas + f) / 2):
+     * one line's burst is ~5.7 cycles, its phase noise is hue noise on the
+     * whole row, and a burst under the threshold greys out the row. The
+     * reference phase runs on the absolute sample index, so the burst only
+     * turns by the source's ppm against the radio clock (run 78: -39 ppm,
+     * ~6 deg per 2 lines): the filter lags it by about one step. A new
+     * field (row back to the top) or a gap of > 8 rows starts over. */
+    if (d->bf_ok && row > d->bf_row && row - d->bf_row <= 8u) {
+        bi = (bi + d->bf_i) / 2;
+        bq = (bq + d->bf_q) / 2;
+    }
+    d->bf_i = bi; d->bf_q = bq; d->bf_row = row; d->bf_ok = true;
     /* burst amplitude ~ |b| / (N * 127 / 2) / 2 codes (difference doubles
      * it); need >= ~1 code: |b| >= N * 127 / 2 * 2 / ... keep it simple */
     const int32_t ai = bi < 0 ? -bi : bi, aq = bq < 0 ? -bq : bq;
