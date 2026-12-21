@@ -498,3 +498,7 @@ pads, heap at boot without PSRAM.
   and coring of run 83 changed little). Added an NTSC line comb to the chroma demodulator
   (d_n - d_n-1, one tracked line period back): host test card false colour 4.4 -> 1.1, real
   colour kept (saturation 24.9 vs 24.9, hue +2.7 deg). Default now comb + coring (Pq 6).
+- Run 85 (line comb on board): user "OSD is clean". The comb-off grab (cgrab_off.png) shows the
+  cross-colour plainly: purple / green fringes on the camera OSD text and rainbow sparkle on
+  edges. Cost: chroma ~9.9k cycles a chroma row (was 6.9k), row 13.6k; rows skipped ~20/s
+  (peaks 60), sync 99.8-99.9 %, 30 fps, no LCD drops.
