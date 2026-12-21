@@ -416,19 +416,35 @@ static void send_field(unsigned b)
                 for (unsigned i = 0; i < W; ++i) dst[i] = s_lut[y[i]];
                 continue;
             }
-            const int16_t *c = s_fb_c[b] + (size_t)(s_fb_cf[b][r] - 1u) * FB_CELLS * 2u;
+            /* Run 70: flat U/V per 8-px cell and per row pair showed as colour
+             * blocks. Interpolated here (LCD task, below the decoder): the
+             * second row of a pair averages its chroma with the next pair's,
+             * and each half cell weighs 3:1 towards its neighbour cell. */
+            const uint8_t sl = s_fb_cf[b][r];
+            uint8_t sl2 = sl;
+            if (r > 0 && s_fb_cf[b][r - 1u] == sl && r + 1u < h && s_fb_cf[b][r + 1u]) sl2 = s_fb_cf[b][r + 1u];
+            const int16_t *c = s_fb_c[b] + (size_t)(sl - 1u) * FB_CELLS * 2u;
+            const int16_t *c2 = s_fb_c[b] + (size_t)(sl2 - 1u) * FB_CELLS * 2u;
+            int cu[FB_CELLS], cv[FB_CELLS];
+            for (unsigned j = 0; j < FB_CELLS; ++j) {
+                cu[j] = (c[2 * j] + c2[2 * j]) >> 1;
+                cv[j] = (c[2 * j + 1] + c2[2 * j + 1]) >> 1;
+            }
             for (unsigned j = 0, i = 0; j < FB_CELLS; ++j) {
-                const int u = c[2 * j], v = c[2 * j + 1];
-                /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
-                int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
-                dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
-                dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
-                db = db < -256 ? -256 : db > 255 ? 255 : db;
-                const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
-                const unsigned e = i + CVBS_CHROMA_CELL < W ? i + CVBS_CHROMA_CELL : W;
-                for (; i < e; ++i) {
-                    const unsigned yy = y[i];
-                    dst[i] = (uint16_t)(tr[yy] | tg[yy] | tb[yy]);
+                for (unsigned half = 0; half < 2u; ++half) {
+                    const unsigned jn = half ? (j + 1u < FB_CELLS ? j + 1u : j) : (j ? j - 1u : 0u);
+                    const int u = (3 * cu[j] + cu[jn]) >> 2, v = (3 * cv[j] + cv[jn]) >> 2;
+                    /* deltas clamped to -256..255 keep 256 + delta + y inside 0..767 */
+                    int dr = (1167 * v) >> 10, dg = -((404 * u + 595 * v) >> 10), db = (2081 * u) >> 10;
+                    dr = dr < -256 ? -256 : dr > 255 ? 255 : dr;
+                    dg = dg < -256 ? -256 : dg > 255 ? 255 : dg;
+                    db = db < -256 ? -256 : db > 255 ? 255 : db;
+                    const uint16_t *tr = tr0 + dr, *tg = tg0 + dg, *tb = tb0 + db;
+                    const unsigned e = i + CVBS_CHROMA_CELL / 2u < W ? i + CVBS_CHROMA_CELL / 2u : W;
+                    for (; i < e; ++i) {
+                        const unsigned yy = y[i];
+                        dst[i] = (uint16_t)(tr[yy] | tg[yy] | tb[yy]);
+                    }
                 }
             }
         }

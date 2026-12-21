@@ -441,3 +441,9 @@ pads, heap at boot without PSRAM.
   Every 2nd row is now the default (a saved chroma_ev setting still wins).
 - Found: .gitignore's sdkconfig.* had kept sdkconfig.defaults.sensairshuttle out of git (a clean
   checkout would have built without the board settings). Now tracked.
+- Run 70 (one shared field memory): no reboot. Every 2nd row: rowcb ~2.0-2.2k cycles (run 69
+  ~4k), row ~8.6-10.3k (11.4k), rows skipped ~4-5/s (11), sync 99.4-99.8 %. Every row: skips
+  ~54/s with bursts to ~600, video task 46 %: kept at every 2nd row (rows of a pair share one
+  chroma slot anyway). User: colour still looks drawn in blocks.
+- The LCD conversion now interpolates chroma: the second row of a pair averages with the next
+  pair, each half cell weighs 3:1 towards its neighbour (runs in the LCD task, below the decoder).
