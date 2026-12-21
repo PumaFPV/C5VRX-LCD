@@ -466,3 +466,6 @@ pads, heap at boot without PSRAM.
   at 48 within 2 nodes 98.5 %, 8 never, 6 re-phases a minute. Sync 99.6 -> 99.7 %, 29.5 fps
   both, signal 63-65; user: looks the same. The AHB carries the radio RX DMA, the loopback, the
   BitScrambler and the LCD DMA. 48 MHz is now the default, applied 12 s after boot.
+- Run 76 (AHB 48 MHz by default, 12 s after boot): 90 s, no reboot. After the switch: loopback
+  within 2 nodes 98.9 % of service calls (>= 7: 0.13 %), 3 loopback skips, 6 re-phases,
+  sync 99.7 % (min 96.0), lost ~7 lines/s, rows skipped ~4/s, 29.6 fps, 0 LCD drops.
