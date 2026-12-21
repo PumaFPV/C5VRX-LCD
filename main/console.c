@@ -210,7 +210,7 @@ static void help(void)
            "  ` reboot to USB download (flashing)\n");
 #ifdef C5VRX_BOARD_SENSAIRSHUTTLE
     printf("C5VRX-LCD port: P + line: Pg grab, Pr <KiB> raw capture, Ps stats, Pt LCD test, Pf <MHz> LCD clock, Pk LCD re-init, Pc task CPU, Po <x> <y> offsets, Pm <hex> MADCTL,\n"
-           "  Pi invert, Pl letterbox, Pd OSD, Pu <k> [N] colour (saved), Pw [map] touch, Pe sync events, Pb <5|6> AHB 48|40 MHz\n");
+           "  Pi invert, Pl letterbox, Pd OSD, Pu <k> [N] colour (saved), Pw [map] touch, Pe sync events, Pb <5|6> AHB 48|40 MHz, Px luma filter\n");
 #endif
 }
 

@@ -967,7 +967,7 @@ esp_err_t video_lcd_start(video_source_t src)
         printf("VIDEO start FAILED decoder_bytes=%u > %u\n", (unsigned)cvbs_decoder_size(), (unsigned)sizeof(s_dec_mem));
         return ESP_ERR_NO_MEM;
     }
-    s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_LINEAR,
+    s_cfg = (cvbs_config_t){.width = W, .height = H, .standard = CVBS_STD_AUTO, .filter = CVBS_FILTER_BOX,
                             .hcrop_permille = 0, .field_mask = 1, .frame_div = 1, .acq_budget = 1024,
                             .cycles = lcd_cycles,
                             .lap_samples = src == VIDEO_SRC_DEMOD ? RAW_RING_BYTES / 2u : 0u};
@@ -1077,6 +1077,11 @@ void video_lcd_command(const char *line)
         if (div == 5u || div == 6u) ahb_set(div);
         else printf("AHB div=%lu ahb_mhz=%lu (Pb <5|6>)\n", (unsigned long)clk_ll_ahb_get_divider(), 240ul / clk_ll_ahb_get_divider());
         break; }
+    case 'x':   /* luma filter: BOX (4-sample mean, default) <-> LINEAR (2 samples), this boot */
+        s_cfg.filter = s_cfg.filter == CVBS_FILTER_BOX ? CVBS_FILTER_LINEAR : CVBS_FILTER_BOX;
+        s_reconfig = true;
+        printf("FILTER %s (Px toggles; not saved)\n", s_cfg.filter == CVBS_FILTER_BOX ? "BOX4" : "LINEAR2");
+        break;
     case 'y': { const unsigned us = (unsigned)atoi(line);
         if (us < 100u || us > 500u) { printf("TICK us=%lu (Py <100..500>)\n", (unsigned long)s_tick_us); break; }
         s_tick_us = us;

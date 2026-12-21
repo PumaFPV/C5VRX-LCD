@@ -614,7 +614,7 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
      * the rest of the per-line work): no hole, no ring wrap, not NEAREST:
      * each pixel = gray LUT of the sum of two adjacent samples. */
     if (d->cfg.filter != CVBS_FILTER_NEAREST && hrel == UINT32_MAX &&
-        (b32 & mask) + ((x + (w - 1u) * step) >> 16) + 2u <= mask) {
+        (b32 & mask) + ((x + (w - 1u) * step) >> 16) + 4u <= mask) {
         /* Levels are filtered per line: rebuild only on a real change
          * (1/4 level of blank, 1/32 of the gain), not every row. */
         const int32_t db = blank - d->lut_blank, dg = gain_q16 - d->lut_gain;
@@ -629,7 +629,16 @@ static void emit_row_impl(cvbs_decoder_t *d, uint64_t start_q8, uint16_t row)
         }
         const uint8_t *lut = d->lut2;
         const uint8_t *p = ring + (b32 & mask) * st;
-        if (st == 2u) {
+        if (st == 1u && d->cfg.filter == CVBS_FILTER_BOX) {
+            /* BOX: the mean of 4 samples (a pixel spans ~3.7 at 284 px):
+             * ~3 dB less white noise than 2 samples 2 apart, about the same
+             * response up to ~4 MHz, a little less 3.58 MHz subcarrier. The
+             * sum / 2 indexes the same two-sample LUT. */
+            for (unsigned i = 0; i < w; ++i, x += step) {
+                const uint8_t *q = p + (x >> 16);
+                out[i] = lut[((unsigned)q[0] + q[1] + q[2] + q[3] + 1u) >> 1];
+            }
+        } else if (st == 2u) {
             for (unsigned i = 0; i < w; ++i, x += step) {
                 const uint32_t o = (x >> 16) << 1;
                 out[i] = lut[p[o] + p[o + 2u]];

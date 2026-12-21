@@ -41,6 +41,11 @@ CASES = [
      dict(psnr=17, lock_ms=10, max_missed_pct=5)),
     ("pal_card_noise6_box", dict(std="pal", content_name="card", noise=6.0), ["--filter", "box"],
      dict(psnr=15, lock_ms=60, max_missed_pct=15)),
+    # luma filter A/B at one noise level (board default BOX, 4-sample mean)
+    ("ntsc_card_noise4", dict(std="ntsc", content_name="card", noise=4.0), ["--filter", "linear"],
+     dict(psnr=16, lock_ms=10, max_missed_pct=5, std=2)),
+    ("ntsc_card_noise4_box", dict(std="ntsc", content_name="card", noise=4.0), ["--filter", "box"],
+     dict(psnr=16, lock_ms=10, max_missed_pct=5, std=2)),
     ("pal_card_clicks", dict(std="pal", content_name="card", noise=1.5, clicks=2e-3), [],
      dict(psnr=20, lock_ms=10, max_missed_pct=3)),
     ("pal_card_jitter_ppm", dict(std="pal", content_name="card", noise=1.0, jitter_ns=20, ppm=300), [],
