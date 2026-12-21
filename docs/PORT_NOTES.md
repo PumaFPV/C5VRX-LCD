@@ -114,8 +114,8 @@ LCD build changes: no composite menu chain (the splash peak goes away), no
 `s_live_tx_nodes`; the menu raster's sync/equalising/broad segments are not
 needed (only the 56 x 1600 UI rows). Added: demod ring (same size as the part
 of the raw ring it mirrors), LCD row blocks (ping-pong, internal DMA), decoder
-state (~0.5 KB), one video task stack. To be measured on the board and reported
-in RESULTS.md.
+state (~0.5 KB), one video task stack. Measured results: [LCD_PORT](LCD_PORT.md)
+(CPU and memory) and [PROGRESS](PROGRESS.md).
 
 ## PSRAM use
 
@@ -174,8 +174,8 @@ runs unchanged, the raw ring keeps raw IQ for gain/AFC/calibration, and PARLIO
 TX's GDMA channel and BitScrambler are free in the LCD build. The pacing
 problem is solved by feeding the loopback per completed chunk of the RX ring
 (GDMA descriptor progress, `in_dscr_bf0`), without resetting the BitScrambler
-between chunks so its tracker state carries over. To be measured on the board:
-per-chunk start overhead, loopback throughput, effect on PARLIO RX overflow.
+between chunks so its tracker state carries over. As built and measured on the board
+(descriptor linking from RX write-backs, lag, AHB 48 MHz): [LCD_PORT](LCD_PORT.md).
 
 Fallback if loopback cannot keep up: the CPU replays the decoder LUT
 (`picture_sync.h picture_decode()`, the bit-exact software model of the TX

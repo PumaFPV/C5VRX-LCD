@@ -14,27 +14,80 @@ project and its Discord invite. The software remains `GPL-3.0-only`
 (`LICENSE`); C5VRX branding is not part of that grant (`assets/BRANDING.md`)
 and is not used by this port.
 
-Port documentation: [PORT_NOTES](docs/PORT_NOTES.md) (recon, pad audit, memory,
-design decisions), [PROGRESS](docs/PROGRESS.md).
+Port documentation: [LCD_PORT](docs/LCD_PORT.md) (how it works: pipeline,
+decoder, colour, LCD stage, CPU budget, debug tools),
+[PORT_NOTES](docs/PORT_NOTES.md) (upstream recon, pad audit, design decisions),
+[PROGRESS](docs/PROGRESS.md) (run-by-run log).
 
-### Build and flash (SensairShuttle)
+### What it does
 
-ESP-IDF v6.0.2. Remove the shuttle sensor daughterboard first: its connector
-pins carry IQ bits in this port.
+- 5.8 GHz analog FPV video on the board's 240 × 284 LCD, in colour (NTSC) or
+  greyscale (PAL), one field of each frame (30 pictures a second in NTSC, 25 in PAL), 4:3 letterbox by default.
+- One OSD line on top: channel, lock and sync %, signal in dBm, 8 RSSI bars.
+- About 2.8 s from plugging in to the first picture.
+
+### Hardware preparation
+
+- **Remove the shuttle sensor daughterboard.** Its connector pins carry IQ bits
+  at up to 40 MHz in this port (GPIO0, 9, 10).
+- Nothing else to wire: power and console come over USB-C (USB Serial/JTAG).
+  The speaker and microphone are not used.
+
+### Build and flash
+
+ESP-IDF v6.0.2.
 
 ```sh
-idf.py -B build-shuttle -DC5VRX_BOARD=sensairshuttle build                     # receiver, PSRAM on
-idf.py -B build-synth -DC5VRX_BOARD=sensairshuttle -DC5VRX_SYNTH=1 build       # test card, no RF
-idf.py -B build-nopsram -DC5VRX_BOARD=sensairshuttle -DC5VRX_PSRAM=0 build     # PSRAM-off variant
+idf.py -B build-shuttle -DC5VRX_BOARD=sensairshuttle build                     # receiver (default)
 idf.py -B build-shuttle -p /dev/ttyACM0 flash monitor
+idf.py -B build-demo -DC5VRX_BOARD=sensairshuttle -DC5VRX_DEMO=1 build         # starts in demo mode
+idf.py -B build-synth -DC5VRX_BOARD=sensairshuttle -DC5VRX_SYNTH=1 build       # test card, no RF
+idf.py -B build-nopsram -DC5VRX_BOARD=sensairshuttle -DC5VRX_PSRAM=0 build     # PSRAM off: receiver only, no LCD video
 ```
 
-Console extras (prefix `P`, one line): `Pg` grab the picture
-(`tools/grab_frame.py out.png`), `Pr <KiB>` raw capture
-(`tools/capture_raw.py out.u8 --kib 512`), `Ps` stats, `Pt` LCD test pattern,
-`Po <x> <y>` LCD offsets, `Pm <hex>` MADCTL, `Pl` letterbox, `Pd` OSD.
+`-DC5VRX_PSRAM120=0` runs PSRAM and flash at 80 MHz instead of 120. Each board
+keeps its own sdkconfig in its build folder, and the XIAO build (no
+`C5VRX_BOARD`) is unchanged. To flash a build folder with esptool alone:
+`cd build-shuttle && esptool --chip esp32c5 -p /dev/ttyACM0 -b 460800 write-flash @flash_args`.
 
-Host decoder tests: `cmake -S host -B host/build && cmake --build host/build && python3 host/run_tests.py`.
+### Controls
+
+| Input | Action |
+|---|---|
+| BOOT, short press | next channel (in the menu: next item) |
+| BOOT, hold 0.6 s | open the menu (in the menu: select) |
+| Swipe right / left | next / previous channel |
+| Swipe up / down | next / previous band |
+| Touch and hold 2 s | scan for the strongest channel |
+
+The upstream serial hotkeys work at 115200 baud (`c`/`C` channel, `s` scan,
+`d` diagnostics…). Port commands are `P` plus a line, followed by Enter:
+
+| Command | Does |
+|---|---|
+| `Pg` / `Ph` | grab the greyscale / colour picture (`tools/grab_frame.py`, `tools/grab_colour.py`) |
+| `Pr <KiB>` | capture raw demod samples (`tools/capture_raw.py out.u8 --kib 512`) |
+| `Ps` | VSTAT line every second on/off (fps, sync, lost lines, CPU cycles) |
+| `Pc` / `Pe` | per-task CPU over 2 s / last decoder sync events |
+| `Pu <k> [N]` | colour saturation k/16 (0 = greyscale), chroma every N rows; saved |
+| `Pq <0-7>` | colour noise filters: 1 vertical average, 2 coring, 4 line comb (default 6) |
+| `Px` | luma filter: 4-sample box (default) or 2-sample linear |
+| `Pl` / `Pd` | 4:3 letterbox / OSD on or off |
+| `Pz [s]` | demo mode: six looks from the port's history, s seconds each |
+| `Pt`, `Po <x> <y>`, `Pm <hex>`, `Pi`, `Pf <MHz>`, `Pk` | LCD test pattern, offsets, MADCTL, inversion, SPI clock, re-init |
+| `Pw [map]` | touch status, or axis map; saved |
+| `Pb <5\|6>` | AHB at 48 MHz (default 12 s after boot) or 40 MHz |
+
+`Pq`, `Px`, `Pl`, `Pd`, `Pb` and `Pz` last until the next reboot.
+`tools/serial_log.py --port /dev/ttyACM0 --seconds 5 --send Ps` logs the
+console and sends a command. Commands that start with `AT` are ignored,
+because a desktop ModemManager sends them to every new serial port.
+
+### Host decoder tests
+
+```sh
+cmake -S host -B host/build && cmake --build host/build && python3 host/run_tests.py
+```
 
 The upstream C5VRX README follows.
 
