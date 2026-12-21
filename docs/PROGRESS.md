@@ -493,3 +493,8 @@ pads, heap at boot without PSRAM.
 - Run 83 (Pq A/B: vertical chroma average + coring): stable, 30 fps, sync 96-100 %. Cost ~1.7k
   cycles a chroma row (shifts instead of divisions since). Host, noise 2: colour noise 26 -> 17,
   speckle on grey 18.7 -> 6.3.
+- Run 84 (colour grab, Ph): the "purple / yellow-green noise" is cross-colour, fringes on sharp
+  luma edges (camera OSD text, fine detail), not random colour noise (so the vertical average
+  and coring of run 83 changed little). Added an NTSC line comb to the chroma demodulator
+  (d_n - d_n-1, one tracked line period back): host test card false colour 4.4 -> 1.1, real
+  colour kept (saturation 24.9 vs 24.9, hue +2.7 deg). Default now comb + coring (Pq 6).

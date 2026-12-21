@@ -57,7 +57,9 @@ typedef struct {
     uint8_t chroma_every;    /* colour: compute chroma on every Nth row, reuse in between (0/1 = every row) */
     /* colour noise: bit 0 averages each cell with the previous chroma row of
      * the field (f = (new + f) / 2), bit 1 cores weak colour (|U|+|V| under
-     * CVBS_CHROMA_CORE to grey, a ramp up to twice that). 0 = off. */
+     * CVBS_CHROMA_CORE to grey, a ramp up to twice that), bit 2 takes the
+     * chroma through a line comb (NTSC: cancels luma detail read as colour).
+     * 0 = off. */
     uint8_t chroma_smooth;
     /* Skip drawing a line (keep its rows' old content) while the decoder is
      * more than this many samples behind the producer (0 = never): a slow

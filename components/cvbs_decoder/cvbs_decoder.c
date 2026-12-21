@@ -349,7 +349,36 @@ static void chroma_row(cvbs_decoder_t *d, const uint8_t *p, uint32_t b32, uint32
     const int32_t k_q16 = d->kq;
     const unsigned cells = (d->cfg.width + CVBS_CHROMA_CELL - 1u) / CVBS_CHROMA_CELL;
     int16_t *out = d->chroma;
-    for (unsigned j = 0; j < cells; ++j) {
+    /* Line comb (chroma_smooth bit 2; grab of run 84: purple / yellow-green
+     * fringes on sharp luma edges, the camera OSD text: luma near 3.58 MHz
+     * read as colour). NTSC's subcarrier turns 227.5 cycles a line, so the
+     * same spot one line earlier has the colour inverted and (mostly) the
+     * same luma: d_n - d_n-1 doubles the chroma and cancels luma detail that
+     * is steady from line to line, and halves the noise power per unit of
+     * colour. One line = the tracked period, rounded (at 1271.1 samples the
+     * rounding turns the hue < 4 deg). Not across the ring's end. */
+    const uint32_t lp = (uint32_t)((d->period_q8 + 128) >> 8);
+    const bool comb = (d->cfg.chroma_smooth & 4u) && (b32 & d->mask) >= lp + 8u;
+    const uint8_t *pl = comb ? p - lp : p;
+    for (unsigned j = 0; comb && j < cells; ++j) {
+        const uint32_t xc = x + (CVBS_CHROMA_CELL * j + CVBS_CHROMA_CELL / 2u) * step;   /* cell centre */
+        const uint32_t o = (xc >> 16) - CELL_N / 2u;
+        const uint8_t *q = p + o, *ql = pl + o;
+        int32_t ci = 0, cq = 0;
+        uint32_t cph = (b32 + o) * FSC_STEP;
+        for (unsigned k = 0; k < CELL_N; ++k, cph += FSC_STEP) {
+            const int32_t s = ((int32_t)q[k] - (int32_t)q[k + DIFF]) - ((int32_t)ql[k] - (int32_t)ql[k + DIFF]);
+            const cs_t t = k_cs[((cph >> 26) - rot) & 63u];
+            ci += s * t.c;
+            cq += s * t.ns;
+        }
+        int32_t U = (ci * k_q16) >> 17, V = (cq * k_q16) >> 17;   /* the comb doubled the chroma */
+        U = U > 255 ? 255 : U < -255 ? -255 : U;
+        V = V > 255 ? 255 : V < -255 ? -255 : V;
+        out[2 * j] = (int16_t)U;
+        out[2 * j + 1] = (int16_t)V;
+    }
+    for (unsigned j = 0; !comb && j < cells; ++j) {
         const uint32_t xc = x + (CVBS_CHROMA_CELL * j + CVBS_CHROMA_CELL / 2u) * step;   /* cell centre */
         const uint32_t o = (xc >> 16) - CELL_N / 2u;
         const uint8_t *q = p + o;
